@@ -1,0 +1,70 @@
+namespace rssferatu
+
+test "missing settings mean the defaults" {
+    provide { std.sys.MemFs } {
+        let defaults = Config.at(.None)?
+        assert defaults.port() == 8080
+        assert defaults.initial_self_update()
+        let absent = Config.at(.Some("/rssferatu.toml"))?
+        assert absent.port() == 8080
+        assert absent.initial_self_update()
+    }
+}
+
+test "reads port and self_update from rssferatu.toml" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.write("/rssferatu.toml", std.bytes.of_str("port = 9090\nself_update = false\n"))?
+        let config = Config.at(.Some("/rssferatu.toml"))?
+        assert config.port() == 9090
+        assert !config.initial_self_update()
+    }
+}
+
+test "settings left out keep sensible defaults" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.write("/rssferatu.toml", std.bytes.of_str("port = 9090\n"))?
+        let port_only = Config.at(.Some("/rssferatu.toml"))?
+        assert port_only.port() == 9090
+        assert port_only.initial_self_update()
+        std.sys.Fs.write("/rssferatu.toml", std.bytes.of_str("self_update = false\n"))?
+        let update_only = Config.at(.Some("/rssferatu.toml"))?
+        assert update_only.port() == 8080
+        assert !update_only.initial_self_update()
+    }
+}
+
+test "rejects invalid settings" {
+    provide { std.sys.MemFs } {
+        for text in [
+            "port = ",
+            "port = 0",
+            "port = 65536",
+            "port = \"8080\"",
+            "self_update = \"false\"",
+            "unknown = 1",
+        ] {
+            std.sys.Fs.write("/rssferatu.toml", std.bytes.of_str(text))?
+            let refused = try { Config.at(.Some("/rssferatu.toml"))?; false } catch { SettingsError { .. } => true }
+            assert refused
+        }
+    }
+}
+
+test "finds rssferatu.toml beside the program" {
+    assert settings_beside("bin/rssferatu") == .Some(std.path.join("bin", SETTINGS_FILE))
+}
+
+test "re-reads self_update and keeps the previous value on a bad file" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Capture } {
+        let config = Config.at(.Some("/rssferatu.toml"))?
+        assert config.update_enabled(.None, false)
+        std.sys.Fs.write("/rssferatu.toml", std.bytes.of_str("self_update = false\n"))?
+        assert !config.update_enabled(.None, true)
+        std.sys.Fs.write("/rssferatu.toml", std.bytes.of_str("self_update = true\n"))?
+        assert config.update_enabled(.None, false)
+        std.sys.Fs.write("/rssferatu.toml", std.bytes.of_str("self_update = \"false\"\n"))?
+        assert !config.update_enabled(.None, false)
+        assert std.sys.Stdio.Capture.stderr_text()?.contains("self_update must be true or false")
+        assert config.update_enabled(.Some(true), false)
+    }
+}

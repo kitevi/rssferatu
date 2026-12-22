@@ -154,16 +154,26 @@ priv struct UpdatePlan {
     token: Option<str>,
     interval: std.time.Duration,
     timeout: std.time.Duration,
+    /// The settings seam, re-checked before every update attempt.
+    config: Config,
+    /// An explicit `--self-update` choice; `.Some(false)` never reaches a plan.
+    self_update_override: Option<bool>,
+    /// Whether self-updates were on when the plan was made.
+    initial_self_update: bool,
 }
 
 /// The plan for keeping version `current` up to date, or `.None` when it should stay as it is.
-priv fn update_plan(current: str, options: Options) -> Option<UpdatePlan>
+priv fn update_plan(current: str, options: Options, move config: Config) -> Option<UpdatePlan>
     needs { std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } {
     if current == "dev" {
         log_line("self-update: off in a dev build")
         return .None
     }
-    if !options.self_update.on {
+    let override: Option<bool> = match options.self_update {
+        .Some(toggle) => .Some(toggle.on),
+        .None => .None,
+    }
+    if override is .Some(false) {
         log_line("self-update: off by --self-update=false")
         return .None
     }
@@ -178,7 +188,12 @@ priv fn update_plan(current: str, options: Options) -> Option<UpdatePlan>
         },
     }
     let interval = options.self_update_interval.seconds
-    log_line("self-update: on; checking every ${interval}s")
+    let enabled = override ?? config.initial_self_update()
+    if enabled {
+        log_line("self-update: on; checking every ${interval}s")
+    } else {
+        log_line("self-update: off by ${SETTINGS_FILE}; checking every ${interval}s")
+    }
     .Some(UpdatePlan {
         current: current.clone(),
         path,
@@ -186,6 +201,9 @@ priv fn update_plan(current: str, options: Options) -> Option<UpdatePlan>
         token: std.sys.Env.var_non_empty("GITHUB_TOKEN"),
         interval: std.time.seconds(interval.to_i64()),
         timeout: std.time.seconds(options.self_update_timeout.seconds.to_i64()),
+        config,
+        self_update_override: override,
+        initial_self_update: enabled,
     })
 }
 
@@ -194,26 +212,39 @@ priv fn update_plan(current: str, options: Options) -> Option<UpdatePlan>
 priv fn keep_updated(plan: UpdatePlan, installed: std.sync.Atomic<bool>)
     needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } {
     let current = plan.current.clone()
+    let enabled = plan.initial_self_update
+    let announced = plan.initial_self_update
     loop {
-        try {
-            let found = with_timeout(plan.timeout) { find_update(current, plan.platform, plan.token)? }
-            match move found {
-                .NoRelease => log_line("self-update: no installable release; running $current"),
-                .UpToDate { latest } => log_line("self-update: latest release is $latest; running $current"),
-                .Newer { version, program } => {
-                    // Outside the deadline, so an update is never cut short half installed.
-                    install_program(plan.path, program)?
-                    log_line("self-update: installed $version over $current; restarting")
-                    installed.store(true, .Release)
-                    return
-                },
+        enabled = plan.config.update_enabled(plan.self_update_override, enabled)
+        if enabled != announced {
+            announced = enabled
+            if enabled {
+                log_line("self-update: on")
+            } else {
+                log_line("self-update: off by ${SETTINGS_FILE}")
             }
-        } catch {
-            UpdateError { reason } => {
-                if std.tasks.scope_cancelled() { return }
-                log_line("self-update: $reason")
-            },
-            std.tasks.Timeout {} => log_line("self-update: gave up on a check that took too long"),
+        }
+        if enabled {
+            try {
+                let found = with_timeout(plan.timeout) { find_update(current, plan.platform, plan.token)? }
+                match move found {
+                    .NoRelease => log_line("self-update: no installable release; running $current"),
+                    .UpToDate { latest } => log_line("self-update: latest release is $latest; running $current"),
+                    .Newer { version, program } => {
+                        // Outside the deadline, so an update is never cut short half installed.
+                        install_program(plan.path, program)?
+                        log_line("self-update: installed $version over $current; restarting")
+                        installed.store(true, .Release)
+                        return
+                    },
+                }
+            } catch {
+                UpdateError { reason } => {
+                    if std.tasks.scope_cancelled() { return }
+                    log_line("self-update: $reason")
+                },
+                std.tasks.Timeout {} => log_line("self-update: gave up on a check that took too long"),
+            }
         }
         try { std.tasks.sleep(plan.interval)? } catch { std.tasks.Cancelled {} => return }
     }

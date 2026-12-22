@@ -1,0 +1,145 @@
+namespace rssferatu
+
+priv const SETTINGS_FILE: str = "rssferatu.toml"
+priv const MAX_SETTINGS_BYTES: u64 = 65_536
+priv const DEFAULT_PORT: u16 = 8080
+priv const DEFAULT_SELF_UPDATE: bool = true
+
+/// The values read from `rssferatu.toml`. A missing file means the defaults.
+@derive(Copy, Eq, Show)
+priv struct Settings {
+    port: u16,
+    self_update: bool,
+}
+
+/// Why `rssferatu.toml` could not be used.
+@derive(Eq, Show)
+priv struct SettingsError { reason: str }
+
+priv fn default_settings() -> Settings {
+    Settings { port: DEFAULT_PORT, self_update: DEFAULT_SELF_UPDATE }
+}
+
+/// The settings seam: where `rssferatu.toml` lives, how it is read, validated and re-read.
+/// Callers ask for the startup port once and whether self-updates are on before each check.
+pub struct Config {
+    priv path: Option<str>,
+    priv startup: Settings,
+}
+
+/// The settings file beside the program at `program`.
+priv fn settings_beside(program: str) -> Option<str> {
+    let parent = try { std.path.parent(program)? } catch {
+        std.NotFound { .. } => return .None,
+    }
+    .Some(std.path.join(parent, SETTINGS_FILE))
+}
+
+/// The settings file beside this running program.
+priv fn settings_path() -> Option<str> needs { std.sys.Process } {
+    let program = try { std.sys.Process.self_path()? } catch {
+        std.sys.IoError { .. } => return .None,
+    }
+    settings_beside(program)
+}
+
+/// Settings from `path`; a missing path or file means defaults. Any unreadable or invalid file
+/// fails so callers can decide whether to stop or keep the previous settings.
+priv fn load_settings(path: Option<str>) -> Settings needs { std.sys.Fs } fails { SettingsError } {
+    let .Some(file) = path else { return default_settings() }
+    let bytes = try {
+        std.sys.Fs.read_regular_bounded(file, MAX_SETTINGS_BYTES)?
+    } catch {
+        std.sys.IoError { kind, .. } => {
+            if kind is .NotFound { return default_settings() }
+            fail SettingsError { reason: "cannot read $file: ${kind.message()}" }
+        },
+    }
+    let text = try { bytes.to_str()? } catch {
+        std.Malformed { .. } => fail SettingsError { reason: "$file is not valid UTF-8" },
+    }
+    parse_settings(file, text)?
+}
+
+priv fn parse_settings(path: str, text: str) -> Settings fails { SettingsError } {
+    let doc = try { toml.parse(text)? } catch {
+        toml.Error { line, col, msg, .. } => fail SettingsError { reason: "$path:$line:$col: $msg" },
+    }
+    let entries = match move doc {
+        toml.Value.Table { entries } => entries,
+        _ => fail SettingsError { reason: "$path: settings must be a TOML table" },
+    }
+    let port: u16 = DEFAULT_PORT
+    let self_update: bool = DEFAULT_SELF_UPDATE
+    for entry in move entries {
+        let toml.Entry { key, value } = move entry
+        if key == "port" {
+            match move value {
+                toml.Value.Int { v } => {
+                    if v < 1 || v > 65535 {
+                        fail SettingsError { reason: "$path: port must be from 1 to 65535" }
+                    }
+                    port = v.to_u16()
+                },
+                _ => fail SettingsError { reason: "$path: port must be an integer from 1 to 65535" },
+            }
+        } else if key == "self_update" {
+            match move value {
+                toml.Value.Bool { v } => { self_update = v },
+                _ => fail SettingsError { reason: "$path: self_update must be true or false" },
+            }
+        } else {
+            fail SettingsError { reason: "$path: unknown setting $key" }
+        }
+    }
+    Settings { port, self_update }
+}
+
+/// The built-in settings, used when the program has no directory or no file.
+pub fn Config.defaults() -> Config {
+    Config { path: .None, startup: default_settings() }
+}
+
+/// Reads the settings at `path`, or defaults when `path` is `.None`.
+pub fn Config.at(path: Option<str>) -> Config needs { std.sys.Fs } fails { SettingsError } {
+    let .Some(view) = path else { return Config.defaults() }
+    let file = view.clone()
+    let startup = load_settings(.Some(file.clone()))?
+    Config { path: .Some(file), startup }
+}
+
+/// Opens `rssferatu.toml` beside the running program. A missing file uses defaults; an unreadable
+/// or invalid file is logged and yields `.None` so startup can stop.
+pub fn Config.open() -> Option<Config>
+    needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    let path = settings_path()
+    try {
+        .Some(Config.at(path)?)
+    } catch {
+        SettingsError { reason } => {
+            log_line("settings: $reason")
+            .None
+        },
+    }
+}
+
+/// The port read once at startup.
+pub fn Config.port(c: Config) -> u16 { c.startup.port }
+
+/// Whether self-updates were on at startup.
+pub fn Config.initial_self_update(c: Config) -> bool { c.startup.self_update }
+
+/// Whether self-updates are enabled now. An explicit `--self-update` wins; otherwise
+/// `rssferatu.toml` is re-read, and a bad file logs once and keeps `previous` in effect.
+pub fn Config.update_enabled(c: Config, override: Option<bool>, previous: bool) -> bool
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    if override is .Some(forced) { return forced }
+    try {
+        load_settings(c.path)?.self_update
+    } catch {
+        SettingsError { reason } => {
+            log_line("self-update: $reason; keeping previous setting")
+            previous
+        },
+    }
+}

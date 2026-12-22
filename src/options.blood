@@ -1,10 +1,10 @@
 namespace rssferatu
 
-/// Serves HTTP on 127.0.0.1:8080.
+/// Serves HTTP on 127.0.0.1:8080 by default; port comes from rssferatu.toml beside the program.
 @derive(cli.Command, Copy)
 priv struct Options {
-    @cli.Command(help: "Install newer releases and restart into them; --self-update=false turns this off", default: "true")
-    self_update: cli.Toggle,
+    @cli.Command(help: "Install newer releases and restart into them; overrides self_update in rssferatu.toml")
+    self_update: Option<cli.Toggle>,
     @cli.Command(help: "How often to look for a newer release", default: "10m")
     self_update_interval: Period,
     @cli.Command(help: "How long one look may take, download included", default: "30s")

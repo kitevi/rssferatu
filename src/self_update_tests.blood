@@ -214,6 +214,9 @@ priv fn plan_for(path: str) -> UpdatePlan {
         token: .None,
         interval: std.time.millis(1),
         timeout: std.time.seconds(10),
+        config: Config.defaults(),
+        self_update_override: .None,
+        initial_self_update: true,
     }
 }
 
@@ -278,10 +281,56 @@ test "plans updates for release builds only, unless they are turned off" {
     provide { std.sys.Env.Test, std.sys.SystemProcess, std.sys.Clock.Fixed, std.sys.Stdio.Capture } {
         std.sys.Env.Test.set("GITHUB_TOKEN", "secret")
         let on = cli.parse<Options>([])?
-        let .Some(plan) = update_plan("2026.709.1", on) else { assert false; return }
+        let config = Config.defaults()
+        let .Some(plan) = update_plan("2026.709.1", on, move config) else { assert false; return }
         assert plan.path == std.sys.Process.self_path()?
         assert plan.token == .Some("secret")
-        assert update_plan("dev", on) is .None
-        assert update_plan("2026.709.1", cli.parse<Options>(["--self-update=false"])?) is .None
+        assert plan.initial_self_update
+        assert plan.self_update_override is .None
+        let dev_config = Config.defaults()
+        assert update_plan("dev", on, move dev_config) is .None
+        let off_config = Config.defaults()
+        assert update_plan("2026.709.1", cli.parse<Options>(["--self-update=false"])?, move off_config) is .None
+    }
+}
+
+test "keeps monitoring when settings turn updates off, and lets the flag force them on" {
+    provide { std.sys.Env.Test, std.sys.SystemProcess, std.sys.Clock.Fixed, std.sys.Stdio.Capture, std.sys.MemFs } {
+        std.sys.Fs.write("/rssferatu.toml", std.bytes.of_str("self_update = false\n"))?
+        let off = Config.at(.Some("/rssferatu.toml"))?
+        let .Some(plan) = update_plan("2026.709.1", cli.parse<Options>([])?, move off) else { assert false; return }
+        assert !plan.initial_self_update
+        assert plan.self_update_override is .None
+        let off_again = Config.at(.Some("/rssferatu.toml"))?
+        let .Some(forced) = update_plan("2026.709.1", cli.parse<Options>(["--self-update"])?, move off_again) else {
+            assert false
+            return
+        }
+        assert forced.initial_self_update
+        let .Some(value) = forced.self_update_override else { assert false; return }
+        assert value
+    }
+}
+
+test "does not check for updates while settings turn self_update off" {
+    provide {
+        http.Client.Stub(github("2026.709.2", b"new program")?), std.sys.MemFs, std.sys.Clock.Fixed,
+        std.sys.Stdio.Capture, std.tasks.PoolTasks,
+    } {
+        std.sys.Fs.write("/app", std.bytes.of_str("old program"))?
+        std.sys.Fs.write("/rssferatu.toml", std.bytes.of_str("self_update = false\n"))?
+        let installed = std.sync.Atomic.new(false)
+        let config = Config.at(.Some("/rssferatu.toml"))?
+        let plan = UpdatePlan { config, initial_self_update: false, ..plan_for("/app") }
+        scope {
+            let monitor = fork { keep_updated(plan, installed) }
+            defer std.tasks.Task.cancel(move monitor)
+            std.tasks.sleep(std.time.millis(10))?
+            assert http.ClientStubCtrl.request_count() == 0
+            assert !installed.load(.Acquire)
+            std.sys.Fs.write("/rssferatu.toml", std.bytes.of_str("self_update = true\n"))?
+            while !installed.load(.Acquire) { std.tasks.sleep(std.time.millis(1))? }
+            assert http.ClientStubCtrl.request_count() == 3
+        }
     }
 }
