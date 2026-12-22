@@ -1,0 +1,49 @@
+namespace rssferatu
+
+/// Three numbers compared left to right. A release is numbered by the UTC time it was built,
+/// `YYYY.MD.HMS`, so a later release is a higher version.
+@derive(Copy, Eq, Ord)
+priv struct Version { major: u64, minor: u64, patch: u64 }
+
+/// Reads `MAJOR.MINOR.PATCH`, with or without a leading `v`.
+priv fn parse_version(text: str) -> Option<Version> {
+    let parts = (text.strip_prefix("v") ?? text).split(".")
+    if parts.len() != 3 { return .None }
+    .Some(Version {
+        major: parse_digits(parts[0])?,
+        minor: parse_digits(parts[1])?,
+        patch: parse_digits(parts[2])?,
+    })
+}
+
+priv fn parse_digits(text: str) -> Option<u64> {
+    for byte in std.bytes.of_str(text) {
+        if byte < '0' || byte > '9' { return .None }
+    }
+    try { .Some(std.num.parse_u64(text)?) } catch { std.Malformed { .. } | std.Overflow { .. } => .None }
+}
+
+/// Whether `candidate` may replace `current`. A version that does not parse is never newer and is
+/// never replaced, so bad build metadata cannot trigger an update or a downgrade.
+priv fn is_newer(candidate: str, current: str) -> bool {
+    let .Some(next) = parse_version(candidate) else { return false }
+    let .Some(running) = parse_version(current) else { return false }
+    next > running
+}
+
+/// The `<os>_<arch>` in the names of the archives built for this machine, or `.None` when releases
+/// do not cover it.
+priv fn release_platform() -> Option<str> {
+    if !(std.os.target() is .Linux) { return .None }
+    match std.os.host_arch_raw() {
+        .Some(.X86_64) => .Some("linux_amd64"),
+        .Some(.Aarch64) => .Some("linux_arm64"),
+        .None => .None,
+    }
+}
+
+/// One line naming this build, for `--version`, the startup log and the page footer.
+priv fn build_info() -> str {
+    let platform = release_platform() ?? "unknown platform"
+    "rssferatu $VERSION (commit $COMMIT, committed $COMMIT_DATE, built $BUILD_DATE, $platform)"
+}

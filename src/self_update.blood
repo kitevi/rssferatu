@@ -1,0 +1,235 @@
+namespace rssferatu
+
+priv const RELEASES_URL: str = "https://api.github.com/repos/kitevi/rssferatu/releases?per_page=10"
+priv const PROGRAM: str = "rssferatu"
+priv const CHECKSUMS: str = "checksums.txt"
+
+priv const MAX_TEXT_BYTES: u64 = 4_194_304
+priv const MAX_ARCHIVE_BYTES: u64 = 67_108_864
+priv const MAX_UNPACKED_BYTES: u64 = 134_217_728
+
+/// Why an update could not be found or installed.
+@derive(Eq, Show)
+priv struct UpdateError { reason: str }
+
+/// A published release that carries everything this machine needs to install it.
+@derive(Eq, Show)
+priv struct Release { version: str, archive: str, archive_url: str, checksums_url: str }
+
+/// What one look at the published releases found.
+@derive(Eq, Show)
+priv enum Finding {
+    NoRelease,
+    UpToDate { latest: str },
+    Newer { version: str, program: Vec<u8> },
+}
+
+/// Looks for a release newer than `current` and, when there is one, downloads and verifies it.
+priv fn find_update(current: str, platform: str, token: Option<str>) -> Finding needs { http.Client } fails { UpdateError } {
+    let .Some(release) = newest_release(fetch(RELEASES_URL, MAX_TEXT_BYTES, token)?, platform)? else {
+        return .NoRelease
+    }
+    if !is_newer(release.version, current) { return .UpToDate { latest: release.version } }
+    let checksums = fetch(release.checksums_url, MAX_TEXT_BYTES, .None)?
+    let archive = fetch(release.archive_url, MAX_ARCHIVE_BYTES, .None)?
+    verify_checksum(release.archive, archive, checksums)?
+    .Newer { version: release.version, program: unpack_program(archive)? }
+}
+
+/// Reads `url` over HTTPS, following redirects that stay on HTTPS. `token` goes to the first host
+/// only.
+priv fn fetch(url: str, max_bytes: u64, token: Option<str>) -> Vec<u8> needs { http.Client } fails { UpdateError } {
+    if !url.starts_with("https://") { fail UpdateError { reason: "refused non-HTTPS URL $url" } }
+    // The caller's deadline bounds the whole check; a second total here could only cut it short.
+    let request = http.ClientRequest.get(url)
+        .with_max_response_bytes(max_bytes)
+        .with_timeout(http.ClientTimeout { total_ms: 0, ..http.ClientTimeout.default() })
+    if token is .Some(secret) {
+        request = try { request.with_bearer(secret)? } catch {
+            bad => fail UpdateError { reason: "GITHUB_TOKEN is not usable: ${std.text.show(bad)}" },
+        }
+    }
+    try {
+        http.execute_with_redirects(request, http.RedirectConfig {})?.filter_status_ok()?.body
+    } catch {
+        http.ClientError.Request { kind: .Downgrade { .. }, .. } => fail UpdateError { reason: "$url redirects to plain HTTP" },
+        err => {
+            // GitHub sends a download on to an address with a temporary signature, which does not
+            // belong in a log.
+            let failed_at = match err { .Request { url: at, .. } => at, .Response { url: at, .. } => at }
+            fail UpdateError { reason: err.describe().replace(failed_at, url) }
+        },
+    }
+}
+
+/// The highest version in GitHub's release `listing` that has checksums and an archive for
+/// `platform`. A release still uploading lacks one of them, so an older one stands in until a later
+/// check.
+priv fn newest_release(listing: [u8], platform: str) -> Option<Release> fails { UpdateError } {
+    let newest: Option<Release> = .None
+    try {
+        let entries = std.json.Cursor.new(listing)
+        loop {
+            let .Some(entry) = entries.next_elem()? else { break }
+            let tag = entry.str_or("tag_name", "")?
+            let version = tag.strip_prefix("v") ?? tag
+            if parse_version(version).is_none() { continue }
+            if entry.bool_or("draft", false)? || entry.bool_or("prerelease", false)? { continue }
+            if newest is .Some(best) && !is_newer(version, best.version) { continue }
+            let archive = "${PROGRAM}_${version}_$platform.tar.gz"
+            let .Some(archive_url) = asset_url(entry, archive)? else { continue }
+            let .Some(checksums_url) = asset_url(entry, CHECKSUMS)? else { continue }
+            newest = .Some(Release { version, archive, archive_url, checksums_url })
+        }
+    } catch {
+        bad => fail UpdateError { reason: "cannot read the release list: ${bad.format()}" },
+    }
+    newest
+}
+
+/// Where the file `name` of a listed release is downloaded from.
+priv fn asset_url(release: std.json.Cursor, name: str) -> Option<str> fails { std.json.Bad } {
+    let .Some(assets) = release.opt_field("assets")? else { return .None }
+    loop {
+        let .Some(asset) = assets.next_elem()? else { break .None }
+        if asset.str_or("name", "")? == name { break asset.opt_str("browser_download_url")? }
+    }
+}
+
+/// Checks `archive` against the `<sha256>  <name>` line that `checksums` has for it.
+priv fn verify_checksum(name: str, archive: [u8], checksums: [u8]) fails { UpdateError } {
+    let actual = std.enc.hex_32(std.crypto.sha256(archive))
+    for line in std.text.from_utf8_lossy(checksums).lines() {
+        let fields = line.split_whitespace()
+        if fields.len() != 2 || fields[1] != name { continue }
+        if std.text.eq_ignore_ascii_case(fields[0], actual) { return }
+        fail UpdateError { reason: "sha256 mismatch for $name" }
+    }
+    fail UpdateError { reason: "$CHECKSUMS has no entry for $name" }
+}
+
+/// The program in a release archive: its regular file named `rssferatu`.
+priv fn unpack_program(archive: [u8]) -> Vec<u8> fails { UpdateError } {
+    let files = try { std.compress.gzip.decompress(archive, MAX_UNPACKED_BYTES)? } catch {
+        bad => fail UpdateError { reason: "cannot decompress the archive: ${std.text.show(bad)}" },
+    }
+    let program: Vec<u8> = []
+    try {
+        let reader = tar.Reader.with_options(tar.Options.extract())
+        reader.push(files)
+        reader.finish()
+        let wanted = false
+        loop {
+            match reader.next()? {
+                .Entry(header) => { wanted = header.path == PROGRAM && header.kind is .Regular },
+                .Data { at, len } => if wanted { program.push_bytes(reader.buffer()[at..at + len]) },
+                .EntryEnd => {},
+                .End | .NeedMore => break,
+            }
+        }
+    } catch {
+        bad => fail UpdateError { reason: "cannot read the archive: ${std.text.show(bad)}" },
+    }
+    if program.is_empty() { fail UpdateError { reason: "the archive has no $PROGRAM program" } }
+    program
+}
+
+/// Puts `program` at `path` with the old file's permissions and keeps the old file at `path.bak`.
+/// The new file is flushed to disk and then renamed over the old one, so `path` always runs.
+priv fn install_program(path: str, program: Vec<u8>) needs { std.sys.Fs } fails { UpdateError } {
+    try {
+        std.sys.Fs.copy_file(path, "$path.bak")?
+        std.sys.Fs.write(path, program)?
+    } catch {
+        std.sys.IoError { kind, .. } => fail UpdateError { reason: "cannot install to $path: ${kind.message()}" },
+    }
+}
+
+/// What the running program needs to know to update itself. `path` is read once at startup: after
+/// the file there is replaced, the system no longer reports it as this program's own.
+priv struct UpdatePlan {
+    current: str,
+    path: str,
+    platform: str,
+    token: Option<str>,
+    interval: std.time.Duration,
+    timeout: std.time.Duration,
+}
+
+/// The plan for keeping version `current` up to date, or `.None` when it should stay as it is.
+priv fn update_plan(current: str, options: Options) -> Option<UpdatePlan>
+    needs { std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } {
+    if current == "dev" {
+        log_line("self-update: off in a dev build")
+        return .None
+    }
+    if !options.self_update.on {
+        log_line("self-update: off by --self-update=false")
+        return .None
+    }
+    let .Some(platform) = release_platform() else {
+        log_line("self-update: off; releases do not cover this machine")
+        return .None
+    }
+    let path = try { std.sys.Process.self_path()? } catch {
+        std.sys.IoError { kind, .. } => {
+            log_line("self-update: off; cannot find this program's file: ${kind.message()}")
+            return .None
+        },
+    }
+    let interval = options.self_update_interval.seconds
+    log_line("self-update: on; checking every ${interval}s")
+    .Some(UpdatePlan {
+        current: current.clone(),
+        path,
+        platform,
+        token: std.sys.Env.var_non_empty("GITHUB_TOKEN"),
+        interval: std.time.seconds(interval.to_i64()),
+        timeout: std.time.seconds(options.self_update_timeout.seconds.to_i64()),
+    })
+}
+
+/// Looks for a newer release at once and then every `plan.interval`. Stops after installing one and
+/// setting `installed`, or when the surrounding scope is cancelled.
+priv fn keep_updated(plan: UpdatePlan, installed: std.sync.Atomic<bool>)
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } {
+    let current = plan.current.clone()
+    loop {
+        try {
+            let found = with_timeout(plan.timeout) { find_update(current, plan.platform, plan.token)? }
+            match move found {
+                .NoRelease => log_line("self-update: no installable release; running $current"),
+                .UpToDate { latest } => log_line("self-update: latest release is $latest; running $current"),
+                .Newer { version, program } => {
+                    // Outside the deadline, so an update is never cut short half installed.
+                    install_program(plan.path, program)?
+                    log_line("self-update: installed $version over $current; restarting")
+                    installed.store(true, .Release)
+                    return
+                },
+            }
+        } catch {
+            UpdateError { reason } => {
+                if std.tasks.scope_cancelled() { return }
+                log_line("self-update: $reason")
+            },
+            std.tasks.Timeout {} => log_line("self-update: gave up on a check that took too long"),
+        }
+        try { std.tasks.sleep(plan.interval)? } catch { std.tasks.Cancelled {} => return }
+    }
+}
+
+/// Replaces this process with the program at `path`, passing on its arguments and environment.
+/// Returns only when that failed, with the exit code to stop with.
+priv fn restart(path: str) -> u8 needs { std.sys.Env, std.sys.ProcSys, std.sys.Clock, std.sys.Stdio } {
+    let argv: Vec<str> = [path.clone()]
+    argv.append_move(std.os.args())
+    try { std.sys.exec_replace(path, argv, std.sys.Env.snapshot())? } catch {
+        errno => log_line("self-update: cannot start $path: ${errno.message()}"),
+    }
+    1
+}
+
+priv fn log_line(text: str) needs { std.sys.Clock, std.sys.Stdio } {
+    std.sys.Stdio.eprintln("${std.time.format_rfc3339(std.sys.Clock.wall())} $text")
+}

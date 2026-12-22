@@ -1,0 +1,287 @@
+namespace rssferatu
+
+priv const PLATFORM: str = "linux_amd64"
+
+/// Where GitHub serves the file `name` of release `tag`.
+priv fn download_url(tag: str, name: str) -> str {
+    "https://github.com/kitevi/rssferatu/releases/download/$tag/$name"
+}
+
+priv fn archive_name(version: str) -> str { "rssferatu_${version}_$PLATFORM.tar.gz" }
+
+/// One release as GitHub lists it. `flags` holds extra JSON fields.
+priv fn listed(tag: str, files: Vec<str>, flags: str = "") -> str {
+    let assets = ["{\"name\":\"$name\",\"browser_download_url\":\"${download_url(tag, name)}\"}" for name in files]
+    "{\"tag_name\":\"$tag\",$flags\"assets\":[${std.text.join(assets, ",")}]}"
+}
+
+priv fn tar_gz(header: tar.Header, data: [u8]) -> Vec<u8> fails { tar.Error } {
+    let files: Vec<u8> = []
+    let writer = tar.Writer.new()
+    writer.write_entry(header, data, mut files)?
+    tar.Writer.finish(move writer, mut files)?
+    std.compress.gzip.compress(files)
+}
+
+priv fn reply(url: str, status: u16, move body: Vec<u8>) -> http.StubRoute {
+    http.StubRoute.ok(.Get, .Url { url: url.clone() }, status, http.ClientHeaders.new(), move body)
+}
+
+/// GitHub with one published release, `version`, whose program is `program`.
+priv fn github(version: str, program: [u8]) -> http.ClientStubConfig fails { tar.Error } {
+    let name = archive_name(version)
+    let archive = tar_gz(tar.Header.file(PROGRAM, program.len), program)?
+    let checksums = "${std.enc.hex_32(std.crypto.sha256(archive))}  $name\n"
+    http.ClientStubConfig {
+        routes: [
+            reply(RELEASES_URL, 200, std.bytes.of_str("[${listed(version, [name.clone(), CHECKSUMS])}]")),
+            reply(download_url(version, CHECKSUMS), 200, std.bytes.of_str(checksums)),
+            reply(download_url(version, name), 200, move archive),
+        ]
+    }
+}
+
+priv fn failure_of(current: str) -> str needs { http.Client } {
+    try { std.text.show(find_update(current, PLATFORM, .None)?) } catch { UpdateError { reason } => reason }
+}
+
+test "picks the highest version this machine can install" {
+    let listing = std.text.join([
+        listed("2026.801.1", [archive_name("2026.801.1")]),
+        listed("2026.801.2", ["rssferatu_2026.801.2_linux_arm64.tar.gz", CHECKSUMS]),
+        listed("2026.801.3", [archive_name("2026.801.3"), CHECKSUMS], "\"draft\":true,"),
+        listed("2026.801.4", [archive_name("2026.801.4"), CHECKSUMS], "\"prerelease\":true,"),
+        listed("nightly", [archive_name("nightly"), CHECKSUMS]),
+        listed("2026.709.90000", [archive_name("2026.709.90000"), CHECKSUMS]),
+        listed("v2026.709.100000", [archive_name("2026.709.100000"), CHECKSUMS]),
+        listed("2026.708.235959", [archive_name("2026.708.235959"), CHECKSUMS]),
+    ], ",")
+    let newest = newest_release(std.bytes.of_str("[$listing]"), PLATFORM)?
+    assert newest == .Some(Release {
+        version: "2026.709.100000",
+        archive: archive_name("2026.709.100000"),
+        archive_url: download_url("v2026.709.100000", archive_name("2026.709.100000")),
+        checksums_url: download_url("v2026.709.100000", CHECKSUMS),
+    })
+}
+
+test "finds nothing to install in an empty release list" {
+    assert newest_release(b"[]", PLATFORM)?.is_none()
+}
+
+test "downloads and unpacks a newer release, showing the token to the release list only" {
+    provide { http.Client.Stub(github("2026.709.2", b"new program")?) } {
+        let found = find_update("2026.709.1", PLATFORM, .Some("secret"))?
+        assert found == .Newer { version: "2026.709.2", program: std.bytes.of_str("new program") }
+        let seen = [(sent.url.clone(), sent.headers.get("Authorization") ?? "") for sent in http.ClientStubCtrl.requests()]
+        assert seen == [
+            (RELEASES_URL, "Bearer secret"),
+            (download_url("2026.709.2", CHECKSUMS), ""),
+            (download_url("2026.709.2", archive_name("2026.709.2")), ""),
+        ]
+    }
+}
+
+test "downloads nothing when the newest release is not newer" {
+    provide { http.Client.Stub(github("2026.709.2", b"program")?) } {
+        for current in ["2026.709.2", "2026.709.3"] {
+            assert find_update(current, PLATFORM, .None)? == .UpToDate { latest: "2026.709.2" }
+        }
+        assert find_update("2026.709.1", "linux_arm64", .None)? == .NoRelease
+        assert http.ClientStubCtrl.request_count() == 3
+    }
+}
+
+test "refuses an archive that does not match its checksum" {
+    let site = github("2026.709.2", b"program")?
+    site.routes[2] = reply(download_url("2026.709.2", archive_name("2026.709.2")), 200, tar_gz(tar.Header.file(PROGRAM, 4), b"evil")?)
+    provide { http.Client.Stub(move site) } {
+        assert failure_of("2026.709.1").contains("sha256 mismatch")
+    }
+}
+
+test "refuses plain HTTP before sending anything, and redirects to it" {
+    let url = download_url("2026.709.2", CHECKSUMS)
+    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+        let refused = try { fetch("http://github.com/x", 10, .None)?; "" } catch { UpdateError { reason } => reason }
+        assert refused.contains("non-HTTPS")
+        assert http.ClientStubCtrl.request_count() == 0
+
+        let headers = http.ClientHeaders.new()
+        headers.set("Location", "http://github.com/x")?
+        http.ClientStubCtrl.add_route(http.StubRoute.ok(.Get, .Url { url: url.clone() }, 302, move headers, []))
+        let downgraded = try { fetch(url, 10, .None)?; "" } catch { UpdateError { reason } => reason }
+        assert downgraded == "$url redirects to plain HTTP"
+        assert http.ClientStubCtrl.request_count() == 1
+    }
+}
+
+test "reports a failed download by the address asked for, not the signed one it was sent to" {
+    let signed = "https://release-assets.githubusercontent.com/1?sig=secret"
+    let headers = http.ClientHeaders.new()
+    headers.set("Location", signed)?
+    let site = http.ClientStubConfig { routes: [
+        http.StubRoute.ok(.Get, .Url { url: "https://github.com/file" }, 302, move headers, []),
+        reply(signed, 403, []),
+    ] }
+    provide { http.Client.Stub(move site) } {
+        let refused = try { fetch("https://github.com/file", 10, .None)?; "" } catch { UpdateError { reason } => reason }
+        assert refused == "GET https://github.com/file: HTTP 403 Forbidden"
+    }
+}
+
+test "refuses error replies and bodies over the limit" {
+    let site = http.ClientStubConfig { routes: [
+        reply("https://github.com/missing", 404, std.bytes.of_str("not here")),
+        reply("https://github.com/big", 200, std.bytes.of_str("12345678901")),
+        reply("https://github.com/fits", 200, std.bytes.of_str("1234567890")),
+    ] }
+    provide { http.Client.Stub(move site) } {
+        for url in ["https://github.com/missing", "https://github.com/big"] {
+            let refused = try { fetch(url, 10, .None)?; false } catch { UpdateError { .. } => true }
+            assert refused
+        }
+        assert fetch("https://github.com/fits", 10, .None)?.len() == 10
+    }
+}
+
+test "matches a checksum by file name" {
+    // sha256("hello")
+    let digest = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
+    let sums = "$digest  other.tar.gz\n${std.text.ascii_upper_str(digest)}  app.tar.gz\n"
+    verify_checksum("app.tar.gz", b"hello", std.bytes.of_str(sums))?
+    for (name, data) in [("app.tar.gz", "world"), ("app", "hello"), ("missing.tar.gz", "hello")] {
+        let refused = try { verify_checksum(name, std.bytes.of_str(data), std.bytes.of_str(sums))?; false } catch { UpdateError { .. } => true }
+        assert refused
+    }
+}
+
+test "unpacks only a complete archive with a regular file of the right name" {
+    let good = tar_gz(tar.Header.file(PROGRAM, 7), b"program")?
+    assert unpack_program(good)? == std.bytes.of_str("program")
+    let tar_only = std.compress.gzip.decompress(good, 1_000_000)?
+    let bad: Vec<Vec<u8>> = [
+        tar_gz(tar.Header.file("README", 7), b"program")?,
+        tar_gz(tar.Header.file(PROGRAM, 0), b"")?,
+        tar_gz(tar.Header.symlink(PROGRAM, "elsewhere"), b"")?,
+        std.compress.gzip.compress(tar_only.slice(0, 1024)),
+        good.slice(0, good.len() - 10),
+        tar_only,
+    ]
+    for archive in bad {
+        let refused = try { unpack_program(archive)?; false } catch { UpdateError { .. } => true }
+        assert refused
+    }
+}
+
+test "replaces the program, keeping its permissions and one backup" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("install")?
+        defer std.r#test.TempDir.close(move dir)?
+        let path = dir.join("app")?
+        std.sys.Fs.write(path, std.bytes.of_str("first"))?
+        let file = std.sys.Fs.open(path, .Append)?
+        defer std.sys.Fs.close_quiet(move file)
+        std.sys.set_file_mode(file, 0o750)?
+        install_program(path, std.bytes.of_str("second"))?
+        install_program(path, std.bytes.of_str("third"))?
+        assert std.sys.Fs.read_text(path)? == "third"
+        assert std.sys.Fs.read_text("$path.bak")? == "second"
+        assert std.sys.Fs.stat(path)?.mode & 0o777 == 0o750
+        assert std.sys.Fs.stat("$path.bak")?.mode & 0o777 == 0o750
+        assert std.sys.Fs.list(dir.path())?.len() == 2
+    }
+}
+
+test "installs nothing where there is no program file" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("install")?
+        defer std.r#test.TempDir.close(move dir)?
+        std.sys.Fs.make_dir_all(dir.join("folder")?)?
+        for path in [dir.join("folder")?, dir.join("missing")?] {
+            let refused = try { install_program(path, std.bytes.of_str("program"))?; false } catch { UpdateError { .. } => true }
+            assert refused
+        }
+        assert std.sys.Fs.list(dir.path())?.len() == 1
+    }
+}
+
+priv fn plan_for(path: str) -> UpdatePlan {
+    UpdatePlan {
+        current: "2026.709.1",
+        path: path.clone(),
+        platform: PLATFORM,
+        token: .None,
+        interval: std.time.millis(1),
+        timeout: std.time.seconds(10),
+    }
+}
+
+test "the monitor installs one update and stops" {
+    provide {
+        http.Client.Stub(github("2026.709.2", b"new program")?), std.sys.MemFs, std.sys.Clock.Fixed,
+        std.sys.Stdio.Capture, std.tasks.PoolTasks,
+    } {
+        std.sys.Fs.write("/app", std.bytes.of_str("old program"))?
+        let installed = std.sync.Atomic.new(false)
+        keep_updated(plan_for("/app"), installed)
+        assert installed.load(.Acquire)
+        assert http.ClientStubCtrl.request_count() == 3
+        assert std.sys.Fs.read_text("/app")? == "new program"
+        assert std.sys.Fs.read_text("/app.bak")? == "old program"
+        assert std.sys.Stdio.Capture.stderr_text()?.contains("installed 2026.709.2 over 2026.709.1")
+    }
+}
+
+test "the monitor keeps checking until it is cancelled" {
+    provide {
+        http.Client.Stub(http.ClientStubConfig.empty()), std.sys.MemFs, std.sys.Clock.Fixed,
+        std.sys.Stdio.Capture, std.tasks.PoolTasks,
+    } {
+        let installed = std.sync.Atomic.new(false)
+        scope {
+            let monitor = fork { keep_updated(plan_for("/app"), installed) }
+            defer std.tasks.Task.cancel(move monitor)
+            while http.ClientStubCtrl.request_count() < 3 { std.tasks.sleep(std.time.millis(1))? }
+            http.ClientStubCtrl.add_route(reply(RELEASES_URL, 200, std.bytes.of_str("[]")))
+            while !std.sys.Stdio.Capture.stderr_text()?.contains("no installable release") { std.tasks.sleep(std.time.millis(1))? }
+        }
+        assert !installed.load(.Acquire)
+    }
+}
+
+/// A network on which every request waits until its caller gives up.
+priv layer Unanswered: http.Client needs { http.Client, std.tasks.Tasks } {
+    fn open(req: http.ClientRequest) -> http.OpenedResponse fails { http.ClientError } {
+        let _ = try std.tasks.sleep(std.time.seconds(60))
+        fail .Request { method: req.method, url: req.url.clone(), kind: .Cancelled }
+    }
+    ..
+}
+
+test "the monitor gives up on a check that takes too long and tries again" {
+    provide {
+        http.Client.Stub(http.ClientStubConfig.empty()), Unanswered(), std.sys.MemFs, std.sys.Clock.Fixed,
+        std.sys.Stdio.Capture, std.tasks.PoolTasks,
+    } {
+        let installed = std.sync.Atomic.new(false)
+        let plan = UpdatePlan { timeout: std.time.millis(5), ..plan_for("/app") }
+        scope {
+            let monitor = fork { keep_updated(plan, installed) }
+            defer std.tasks.Task.cancel(move monitor)
+            while std.sys.Stdio.Capture.stderr_text()?.split("took too long").len() < 3 { std.tasks.sleep(std.time.millis(1))? }
+        }
+    }
+}
+
+test "plans updates for release builds only, unless they are turned off" {
+    provide { std.sys.Env.Test, std.sys.SystemProcess, std.sys.Clock.Fixed, std.sys.Stdio.Capture } {
+        std.sys.Env.Test.set("GITHUB_TOKEN", "secret")
+        let on = cli.parse<Options>([])?
+        let .Some(plan) = update_plan("2026.709.1", on) else { assert false; return }
+        assert plan.path == std.sys.Process.self_path()?
+        assert plan.token == .Some("secret")
+        assert update_plan("dev", on) is .None
+        assert update_plan("2026.709.1", cli.parse<Options>(["--self-update=false"])?) is .None
+    }
+}

@@ -1,0 +1,32 @@
+namespace rssferatu
+
+/// Serves HTTP on 127.0.0.1:8080.
+@derive(cli.Command, Copy)
+priv struct Options {
+    @cli.Command(help: "Install newer releases and restart into them; --self-update=false turns this off", default: "true")
+    self_update: cli.Toggle,
+    @cli.Command(help: "How often to look for a newer release", default: "10m")
+    self_update_interval: Period,
+    @cli.Command(help: "How long one look may take, download included", default: "30s")
+    self_update_timeout: Period,
+}
+
+/// A whole number of seconds, minutes or hours, written `30s`, `10m` or `1h`.
+@derive(Copy, Eq, Show)
+priv struct Period { seconds: u64 }
+
+priv const MAX_PERIOD_SECONDS: u64 = 31_536_000
+
+impl cli.Value for Period {
+    fn kind() -> cli.Kind { .One }
+    fn choices() -> Vec<str> { [] }
+    fn read(move texts: Vec<str>) -> Period fails { cli.ValueError } {
+        let text = texts[texts.len() - 1].clone()
+        for (suffix, unit) in [("s", 1u64), ("m", 60u64), ("h", 3600u64)] {
+            let digits = text.strip_suffix(suffix) ?? continue
+            let count = parse_digits(digits) ?? 0
+            if count > 0 && count <= MAX_PERIOD_SECONDS / unit { return Period { seconds: count * unit } }
+        }
+        fail cli.ValueError { text, expected: "a time such as 30s, 10m or 1h, up to a year" }
+    }
+}

@@ -1,0 +1,44 @@
+namespace rssferatu
+
+priv layer HelloApp: http.App {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(http.Method.Get, "/", 0u32)?
+    }
+
+    fn handle(mut _req: http.Request) -> http.Response {
+        http.Response.html(200u16, front_page())
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Host, std.sys.ProcSys } fails { std.sys.IoError, http.RouteConflict } {
+    cli.run_as<Options>("rssferatu", build_info()) { options =>
+        log_line(build_info())
+        let plan = update_plan(VERSION, options)
+        let updated = provide { std.tasks.PoolTasks, HelloApp } { serve(plan)? }
+        if updated && plan is .Some(plan) { restart(plan.path) } else { 0 }
+    }
+}
+
+/// Serves until SIGINT or SIGTERM arrives or `plan` has installed an update, then lets the requests
+/// in flight finish. Answers whether to start the installed program.
+priv fn serve(plan: Option<UpdatePlan>) -> bool needs { http.App, std.sys.Host, std.tasks.Tasks } fails { std.sys.IoError, http.RouteConflict } {
+    // Opened before the first fork, so that every other thread leaves these signals to the server.
+    let signals = std.sys.Signals.open([.Int, .Term])?
+    defer std.sys.Signals.close(move signals)?
+    let listener = http.listen(8080u16)?
+    defer std.sys.Net.close_quiet(move listener)
+    let installed = std.sync.Atomic.new(false)
+    let updated = false
+    provide { http.DnsLookup, http.ClientFetch(http.ClientFetchConfig.default()) } {
+        scope {
+            let monitor = fork { if plan is .Some(active) { keep_updated(active, installed) } }
+            defer std.tasks.Task.cancel(move monitor)
+            http.serve_on_signals(listener, signals, http.ServeOptions { tick_ms: .Some(1000) }) { _ =>
+                updated = installed.load(.Acquire)
+                if updated { .Stop } else { .Continue }
+            }?
+        }
+    }
+    // A signal that arrived during the drain still means stop.
+    updated && std.sys.Signals.try_recv(signals)? is .None
+}

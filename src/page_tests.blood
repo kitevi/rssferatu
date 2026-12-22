@@ -1,0 +1,12 @@
+namespace rssferatu
+
+test "shows the running build at the bottom of the page" {
+    provide { HelloApp } {
+        let reply = http.call(.Get, "/")
+        assert reply.status == 200
+        assert reply.content_type == "text/html; charset=utf-8"
+        let page = std.text.from_utf8_slice(reply.body.as_bytes())?
+        assert page.contains("<p>hello world</p>")
+        assert page.ends_with("<footer class=\"version\">${build_info()}</footer>\n</body>\n</html>\n")
+    }
+}

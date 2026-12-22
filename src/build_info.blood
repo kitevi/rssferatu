@@ -1,0 +1,8 @@
+// The release workflow (.github/workflows/release.yml) rewrites this file before it compiles.
+// These values mark a local build, which never updates itself.
+namespace rssferatu
+
+priv const VERSION: str = "dev"
+priv const COMMIT: str = "none"
+priv const COMMIT_DATE: str = "unknown"
+priv const BUILD_DATE: str = "unknown"

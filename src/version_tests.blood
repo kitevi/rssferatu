@@ -1,0 +1,28 @@
+namespace rssferatu
+
+test "newer versions compare field by field as numbers" {
+    let newer = [
+        ("0.1.1", "0.1.0"),
+        ("0.2.0", "0.1.9"),
+        ("2.0.0", "1.9.9"),
+        ("v0.1.2", "0.1.0"),
+        ("0.1.2", "v0.1.0"),
+        ("2026.709.200112", "2026.709.200111"),
+        ("2026.709.0", "2026.708.235959"),
+        ("2026.1001.0", "2026.930.235959"),
+        ("2027.101.0", "2026.1231.235959"),
+    ]
+    for pair in newer {
+        assert is_newer(pair.0, pair.1)
+        assert !is_newer(pair.1, pair.0)
+    }
+    assert !is_newer("2026.709.200111", "2026.709.200111")
+}
+
+test "a version that does not parse is never newer and never replaced" {
+    for bad in ["", "dev", "1.2", "1.2.3.4", "1.2.x", "1..3", "+1.2.3", "1.2.3-rc1", "1.2.99999999999999999999"] {
+        assert parse_version(bad).is_none()
+        assert !is_newer(bad, "0.0.1")
+        assert !is_newer("9999.0.0", bad)
+    }
+}

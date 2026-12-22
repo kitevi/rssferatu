@@ -1,0 +1,22 @@
+namespace rssferatu
+
+test "updates are on by default, every ten minutes" {
+    let options = cli.parse<Options>([])?
+    assert options.self_update.on
+    assert options.self_update_interval == Period { seconds: 600 }
+    assert options.self_update_timeout == Period { seconds: 30 }
+}
+
+test "reads the update options" {
+    let options = cli.parse<Options>(["--self-update=false", "--self-update-interval", "2h", "--self-update-timeout=45s"])?
+    assert !options.self_update.on
+    assert options.self_update_interval == Period { seconds: 7200 }
+    assert options.self_update_timeout == Period { seconds: 45 }
+}
+
+test "refuses a period that is not a positive time of at most a year" {
+    for bad in ["", "s", "10", "0s", "-1s", "+1s", "1.5h", "10 m", "1d", "1hm", "8761h", "18446744073709551615h"] {
+        let refused = try { cli.parse<Options>(["--self-update-interval=$bad"])?; false } catch { cli.Usage { .. } => true }
+        assert refused
+    }
+}

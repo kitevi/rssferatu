@@ -1,0 +1,137 @@
+name: release
+
+# Manual release: Actions tab -> release -> Run workflow -> main.
+#
+# A release is numbered by the UTC time it was made, YYYY.MD.HMS: MD = month*100+day and
+# HMS = hour*10000+minute*100+second, without zero padding, so a later release always has a higher
+# number. Running programs update themselves from the files published here, so keep their names:
+# rssferatu_<version>_linux_<arch>.tar.gz and checksums.txt (see src/self_update.blood).
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency: release
+
+env:
+  BLOOD_VERSION: 0.0.19 # the version package.lock was made with
+
+jobs:
+  version:
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Check that this is the head of main
+        run: |
+          if [ "$GITHUB_REF" != refs/heads/main ]; then
+            echo "::error::Releases are made from main, not from $GITHUB_REF."
+            exit 1
+          fi
+          if [ "$(git ls-remote origin refs/heads/main | cut -f1)" != "$GITHUB_SHA" ]; then
+            echo "::error::main has moved since this run was started. Start a new one."
+            exit 1
+          fi
+
+      - name: Choose the version
+        id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          read -r year month day hour minute second <<<"$(date -u +'%Y %m %d %H %M %S')"
+          version="$year.$((10#$month * 100 + 10#$day)).$((10#$hour * 10000 + 10#$minute * 100 + 10#$second))"
+          if ! [[ "$version" =~ ^[1-9][0-9]*\.[1-9][0-9]*\.(0|[1-9][0-9]*)$ ]]; then
+            echo "::error::$version is not a MAJOR.MINOR.PATCH version."
+            exit 1
+          fi
+          if gh release view "$version" >/dev/null 2>&1; then
+            echo "::error::Release $version already exists. Start a new run."
+            exit 1
+          fi
+          echo "version=$version" >>"$GITHUB_OUTPUT"
+
+  build:
+    needs: version
+    strategy:
+      matrix:
+        include:
+          - { arch: amd64, runner: ubuntu-24.04, target: x86_64-unknown-linux-musl }
+          - { arch: arm64, runner: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl }
+    runs-on: ${{ matrix.runner }}
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Blood
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes clang musl-dev
+          curl -fsSL "https://raw.githubusercontent.com/anomalyco/blood/v$BLOOD_VERSION/tools/install/install.sh" -o "$RUNNER_TEMP/install.sh"
+          sh "$RUNNER_TEMP/install.sh" --version "$BLOOD_VERSION"
+          echo "$HOME/.blood/bin" >>"$GITHUB_PATH"
+
+      - name: Record what is being built
+        run: |
+          cat >src/build_info.blood <<EOF
+          namespace rssferatu
+
+          priv const VERSION: str = "$VERSION"
+          priv const COMMIT: str = "$(git rev-parse --short HEAD)"
+          priv const COMMIT_DATE: str = "$(git show --no-patch --format=%cs HEAD)"
+          priv const BUILD_DATE: str = "$(date -u +%F)"
+          EOF
+
+      - name: Test
+        run: |
+          blood pkg fetch
+          blood test
+
+      # A static binary for the oldest CPUs of its kind, so that it runs on any Linux machine.
+      - name: Build
+        env:
+          BLOOD_CPU: generic
+        run: |
+          blood build rssferatu.main --release --target ${{ matrix.target }} -o rssferatu
+          ./rssferatu --version | tee /dev/stderr | grep -qF "rssferatu $VERSION ("
+          tar -czf "rssferatu_${VERSION}_linux_${{ matrix.arch }}.tar.gz" rssferatu
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.arch }}
+          path: rssferatu_*.tar.gz
+          if-no-files-found: error
+
+  publish:
+    needs: [version, build]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          merge-multiple: true
+
+      # The release becomes visible, and its tag is created, only once every file is uploaded.
+      - name: Publish the release
+        run: |
+          sha256sum rssferatu_*.tar.gz >checksums.txt
+          gh release create "$VERSION" rssferatu_*.tar.gz checksums.txt \
+            --target "$GITHUB_SHA" --title "$VERSION" --generate-notes --latest
+
+      # Ordered by publishing time: tags do not sort by age as text, and GitHub's created_at is the
+      # date of the commit, which several releases can share.
+      - name: Keep the newest 3 releases
+        run: |
+          gh release list --exclude-drafts --exclude-pre-releases --limit 100 --json tagName,publishedAt \
+            --jq 'sort_by(.publishedAt) | reverse | .[3:][].tagName' |
+            while read -r tag; do
+              gh release delete "$tag" --cleanup-tag --yes || echo "::warning::Could not delete release $tag."
+            done
