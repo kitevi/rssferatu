@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<opml version="2.0" xmlns:miniflux="https://miniflux.app/opml">
+    <head>
+        <title>Miniflux</title>
+        <dateCreated>Wed, 23 Dec 2026 14:03:09 UTC</dateCreated>
+    </head>
+    <body>
+        <outline text="_">
+            <outline title="A Closer Listen recommendations" text="A Closer Listen recommendations" xmlUrl="https://rfs.pun.box.ca/feeds/acloserlisten.xml" htmlUrl="https://acloserlisten.com/recommendations/" description="New recommended albums, announced once per Bandcamp album." type="rss"></outline>
+            <outline title="april clucks" text="april clucks" xmlUrl="https://www.youtube.com/feeds/videos.xml?channel_id=UC2apEih4kGb1h14D-f-1USg" htmlUrl="https://www.youtube.com/channel/UC2apEih4kGb1h14D-f-1USg" type="rss"></outline>
+            <outline title="Arch Linux: Recent news updates" text="Arch Linux: Recent news updates" xmlUrl="https://archlinux.org/feeds/news/" htmlUrl="https://archlinux.org/news/" type="rss"></outline>
+            <outline title="Armin Ronacher&#39;s Thoughts and Writings" text="Armin Ronacher&#39;s Thoughts and Writings" xmlUrl="https://lucumr.pocoo.org/feed.atom" htmlUrl="https://lucumr.pocoo.org/" type="rss"></outline>
+            <outline title="Basic Logic" text="Basic Logic" xmlUrl="https://www.youtube.com/feeds/videos.xml?playlist_id=UULFA6oXQTT_mtCj32dZDdoL6w" htmlUrl="https://www.youtube.com/feeds/videos.xml?playlist_id=UULFA6oXQTT_mtCj32dZDdoL6w" type="rss"></outline>
+            <outline title="Bernardo Vecchia Stein / Daniel Sidhion" text="Bernardo Vecchia Stein / Daniel Sidhion" xmlUrl="https://sidhion.com/rss.xml" htmlUrl="https://sidhion.com/" description="My personal website and blog." type="rss"></outline>
+            <outline title="Comics – StoneToss" text="Comics – StoneToss" xmlUrl="https://stonetoss.com/comic/feed/" htmlUrl="https://stonetoss.com" type="rss"></outline>
+            <outline title="cosmic-cow" text="cosmic-cow" xmlUrl="https://cosmic-cow.mataroa.blog/rss/" htmlUrl="https://cosmic-cow.mataroa.blog" type="rss"></outline>
+            <outline title="Forest Anon" text="Forest Anon" xmlUrl="https://www.youtube.com/feeds/videos.xml?channel_id=UCnPtGAdJLT7K93dEbW0OQxA" htmlUrl="https://www.youtube.com/channel/UCnPtGAdJLT7K93dEbW0OQxA" miniflux:userAgent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/96.0.4651.0 Safari/537.36" miniflux:ignoreHTTPCache="true" type="rss"></outline>
+            <outline title="Kill Six Billion Demons" text="Kill Six Billion Demons" xmlUrl="https://killsixbilliondemons.com/feed/" htmlUrl="https://killsixbilliondemons.com" type="rss"></outline>
+            <outline title="Made in Abyss - Releases on MangaUpdates" text="Made in Abyss - Releases on MangaUpdates" xmlUrl="https://api.mangaupdates.com/v1/series/22899415114/rss" htmlUrl="https://www.mangaupdates.com/series/aippxsa/made-in-abyss" type="rss"></outline>
+            <outline title="{ Mario Zechner }" text="{ Mario Zechner }" xmlUrl="https://mariozechner.at/rss.xml" htmlUrl="https://mariozechner.at" description="Musings from an old computer guy." type="rss"></outline>
+            <outline title="PrismML News" text="PrismML News" xmlUrl="https://prismml.com/news/rss.xml" htmlUrl="https://prismml.com" description="Explore the latest updates, research breakthroughs, and announcements shaping the future of efficient AI." type="rss"></outline>
+            <outline title="Recommendations | a closer listen" text="Recommendations | a closer listen" xmlUrl="https://politepaul.com/fd/Z6q34ktpnbYs.xml" htmlUrl="https://acloserlisten.com/recommendations/" type="rss"></outline>
+            <outline title="Shodan" text="Shodan" xmlUrl="https://mastodon.shodan.io/@shodan.rss" htmlUrl="https://mastodon.shodan.io/@shodan" description="Public posts from @shodan@mastodon.shodan.io" miniflux:keeplistRules="sale" type="rss"></outline>
+            <outline title="Still Drinking" text="Still Drinking" xmlUrl="https://www.stilldrinking.org/rss/feed.xml" htmlUrl="https://www.stilldrinking.org/" type="rss"></outline>
+            <outline title="TheCenteredTarnished" text="TheCenteredTarnished" xmlUrl="https://www.youtube.com/feeds/videos.xml?channel_id=UCGYaLHZsuu7aWBwSTNBIDXw" htmlUrl="https://www.youtube.com/channel/UCGYaLHZsuu7aWBwSTNBIDXw" miniflux:blocklistRules="LIVE" type="rss"></outline>
+            <outline title="The Dulce Base Files" text="The Dulce Base Files" xmlUrl="https://www.youtube.com/feeds/videos.xml?channel_id=UCl72HBeqW5XYKz6KupLhBWw" htmlUrl="https://www.youtube.com/channel/UCl72HBeqW5XYKz6KupLhBWw" type="rss"></outline>
+            <outline title="The Untranslated" text="The Untranslated" xmlUrl="https://theuntranslated.wordpress.com/feed/" htmlUrl="https://theuntranslated.wordpress.com" type="rss"></outline>
+            <outline title="This Week in Rust" text="This Week in Rust" xmlUrl="https://this-week-in-rust.org/rss.xml" htmlUrl="https://this-week-in-rust.org/" type="rss"></outline>
+            <outline title="Tone Glow" text="Tone Glow" xmlUrl="https://toneglow.substack.com/feed" htmlUrl="https://toneglow.substack.com" miniflux:keeplistRules="Favorite Albums|Recommendations Corner" type="rss"></outline>
+            <outline title="Videos" text="Videos" xmlUrl="https://www.youtube.com/feeds/videos.xml?playlist_id=UULFqFzWxSCi39LnW1JKFR3efg" htmlUrl="https://www.youtube.com/feeds/videos.xml?playlist_id=UULFqFzWxSCi39LnW1JKFR3efg" miniflux:keepFilterEntryRules="EntryContent=(?i)shane\s+gillis" type="rss"></outline>
+        </outline>
+    </body>
+</opml>
