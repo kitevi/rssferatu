@@ -115,13 +115,14 @@ priv fn load_sources(path: Option<str>) -> Vec<Source> needs { std.sys.Fs } fail
     }
 }
 
-/// The feeds of `sources`, each with what is already known about its address.
+/// The feeds of `sources`, each with what is already known about its address. A feed whose rules have
+/// changed starts afresh, because they are applied to its entries when it is read.
 priv fn follow(sources: Vec<Source>, known: Vec<Feed>) -> Vec<Feed> {
     let feeds: Vec<Feed> = []
     for source in sources {
         let feed = Feed { source: source.clone() }
         for old in known {
-            if old.source.url == source.url { feed = Feed { source: source.clone(), ..old.clone() } }
+            if old.source.url == source.url && old.source.rules == source.rules { feed = Feed { source: source.clone(), ..old.clone() } }
         }
         feeds.push(move feed)
     }
@@ -137,6 +138,9 @@ priv fn is_due(feed: Feed, now: std.time.Timestamp, every: std.time.Duration) ->
 
 /// `feed` after asking its server for news.
 priv fn ask(feed: Feed, now: std.time.Timestamp) -> Feed needs { http.Client } {
+    let filter = try { read_rules(feed.source.rules, unix_seconds(now))? } catch {
+        RuleError { reason } => return Feed { problem: .Some(reason), ..feed.clone() },
+    }
     let request = try { request_for(feed)? } catch {
         // The next round asks without naming a copy.
         bad => return Feed { problem: .Some("its ETag or date is unusable: ${std.text.show(bad)}"), etag: .None, modified: .None, ..feed.clone() },
@@ -152,10 +156,11 @@ priv fn ask(feed: Feed, now: std.time.Timestamp) -> Feed needs { http.Client } {
         },
     }
     try {
+        let document = parse_feed(reply.body)?
         Feed {
             source: feed.source.clone(),
-            entries: parse_feed(reply.body)?,
-            channel: if feed.source.url.starts_with(YOUTUBE) { channel_name(std.text.from_utf8_lossy(reply.body)) } else { .None },
+            entries: [Entry { dropped: drops(filter, article, unix_seconds(now)), ..article.entry.clone() } for article in document.articles],
+            channel: if feed.source.url.starts_with(YOUTUBE) && !document.author.is_empty() { .Some(document.author) } else { .None },
             problem: .None,
             answered: .Some(now),
             etag: reply.header("ETag"),

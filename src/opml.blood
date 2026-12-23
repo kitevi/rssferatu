@@ -5,7 +5,7 @@ priv const MAX_OPML_BYTES: u64 = 4_194_304
 
 /// A feed listed in `rssferatu.opml`. `site` is the page it belongs to, when the list names one.
 @derive(Eq, Show)
-priv struct Source { title: str, url: str, site: Option<str> }
+priv struct Source { title: str, url: str, site: Option<str>, rules: Rules = Rules {} }
 
 /// Why `rssferatu.opml` could not be used.
 @derive(Eq, Show)
@@ -41,7 +41,7 @@ priv fn parse_opml(bytes: [u8]) -> Vec<Source> fails { OpmlError } {
         let url = attribute(token, buf, "xmlUrl") ?? continue
         if !seen.insert(url.clone()) { continue }
         let title = attribute(token, buf, "title") ?? attribute(token, buf, "text") ?? url.clone()
-        sources.push(Source { title, url, site: attribute(token, buf, "htmlUrl") })
+        sources.push(Source { title, url, site: attribute(token, buf, "htmlUrl"), rules: listed_rules(token, buf) })
     }
     if !rooted { fail OpmlError { reason: "it is not an OPML file" } }
     if open > 0 { fail OpmlError { reason: "it ends too early, with $open tags still open" } }
@@ -52,6 +52,20 @@ priv fn parse_opml(bytes: [u8]) -> Vec<Source> fails { OpmlError } {
 priv fn attribute(token: xml.Token, buf: [u8], name: str) -> Option<str> {
     let value = token.attr_qualified(buf, name)?.value(buf).trim()
     if value.is_empty() { .None } else { .Some(value) }
+}
+
+priv fn listed_rules(token: xml.Token, buf: [u8]) -> Rules {
+    Rules {
+        blocklist: rule_text(token, buf, "blocklistRules"),
+        keeplist: rule_text(token, buf, "keeplistRules"),
+        block: rule_text(token, buf, "blockFilterEntryRules"),
+        keep: rule_text(token, buf, "keepFilterEntryRules"),
+    }
+}
+
+/// A Miniflux setting as it is written: a pattern may begin or end with a space.
+priv fn rule_text(token: xml.Token, buf: [u8], name: str) -> str {
+    if token.attr_qualified(buf, "miniflux:$name") is .Some(found) { found.value(buf) } else { "" }
 }
 
 priv fn line_of(bytes: [u8], offset: u64) -> u64 {

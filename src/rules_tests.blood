@@ -1,0 +1,144 @@
+namespace rssferatu
+
+/// 23 December 2026, 12:00 UTC.
+priv const NOON: i64 = 1_798_027_200
+
+/// A post with something different in each part.
+priv fn post() -> Article {
+    Article {
+        entry: Entry { title: "The title", link: .Some("https://site/post"), published: parse_feed_date("2026-12-20T12:00:00Z") },
+        address: "https://site/post",
+        author: "An author",
+        tags: ["one tag", "another"],
+        content: "<p class=\"lead\">The content</p>",
+        comments: "https://site/comments",
+    }
+}
+
+priv fn drops_post(rules: Rules) -> bool fails { RuleError } { drops(read_rules(rules, NOON)?, post(), NOON) }
+
+priv fn why_unusable(rules: Rules) -> str {
+    try { read_rules(rules, NOON)?; "usable" } catch { RuleError { reason } => reason }
+}
+
+test "a line asks one part of an entry" {
+    let fields = ["EntryTitle", "EntryURL", "EntryCommentsURL", "EntryContent", "EntryAuthor", "EntryTag"]
+    let parts = ["The title", "https://site/post", "https://site/comments", "<p class=\"lead\">The", "An author", "another"]
+    for i in 0..fields.len() {
+        for j in 0..parts.len() {
+            let line = "${fields[i]}=^${parts[j]}"
+            assert drops_post(Rules { block: line.clone() })? == (i == j)
+            assert drops_post(Rules { keep: line })? == (i != j)
+        }
+    }
+}
+
+test "the older lists ask about address, title, author and tags" {
+    for (pattern, found) in [("title", true), ("site/post", true), ("^An author", true), ("^another", true), ("content", false), ("comments", false)] {
+        assert drops_post(Rules { blocklist: pattern.clone() })? == found
+        assert drops_post(Rules { keeplist: pattern.clone() })? == !found
+    }
+}
+
+test "any block rule drops an entry, and any keep rule saves the rest" {
+    for (rules, dropped) in [
+        (Rules {}, false),
+        (Rules { block: "EntryTitle=nowhere\nEntryAuthor=author" }, true),
+        (Rules { block: "EntryTitle=nowhere", blocklist: "title" }, true),
+        (Rules { block: "EntryTitle=title", keep: "EntryTitle=title" }, true),
+        (Rules { blocklist: "title", keeplist: "title" }, true),
+        (Rules { keep: "EntryTitle=nowhere\nEntryAuthor=author" }, false),
+        // Keep rules of the newer kind replace the older list.
+        (Rules { keep: "EntryTitle=title", keeplist: "nowhere" }, false),
+        (Rules { keep: "EntryTitle=nowhere", keeplist: "title" }, true),
+        (Rules { keep: " \n\n", keeplist: "title" }, false),
+        (Rules { keep: " \n\n", keeplist: "nowhere" }, true),
+    ] {
+        assert drops_post(rules)? == dropped
+    }
+}
+
+test "spaces around a field and its pattern do not count, but case does" {
+    for (lines, found) in [
+        ("EntryTitle=The", true),
+        ("EntryTitle=the", false),
+        ("EntryTitle=(?i)the", true),
+        ("\r\n  EntryTitle =\tThe  \r\n", true),
+        ("EntryContent=class=\"lead\"", true),
+        ("EntryContent=class=\"other\"", false),
+    ] {
+        assert drops_post(Rules { block: lines.clone() })? == found
+    }
+    // The older lists are one pattern each, spaces and all.
+    assert drops_post(Rules { blocklist: " title" })?
+    assert !drops_post(Rules { blocklist: " The" })?
+}
+
+test "a date rule asks when an entry is from" {
+    for (rule, date, found) in [
+        ("future", "2026-12-23T12:00:00Z", false),
+        ("future", "2026-12-23T12:00:01Z", true),
+        ("before:2026-12-20", "2026-12-19T23:59:59Z", true),
+        ("before:2026-12-20", "2026-12-20T00:00:00Z", false),
+        ("after:2026-12-20", "2026-12-20T00:00:00Z", false),
+        ("after:2026-12-20", "2026-12-20T00:00:01Z", true),
+        ("between:2026-12-20,2026-12-22", "2026-12-20T00:00:00Z", false),
+        ("between:2026-12-20,2026-12-22", "2026-12-20T00:00:01Z", true),
+        ("between:2026-12-20,2026-12-22", "2026-12-21T23:59:59Z", true),
+        ("between:2026-12-20,2026-12-22", "2026-12-22T00:00:00Z", false),
+        ("max-age:2d", "2026-12-21T12:00:00Z", false),
+        ("max-age:2d", "2026-12-21T11:59:59Z", true),
+        ("max-age:1h30m5s", "2026-12-23T10:29:55Z", false),
+        ("max-age:1h30m5s", "2026-12-23T10:29:54Z", true),
+        // Without a date it counts as new.
+        ("future", "", false),
+        ("after:2026-12-23", "", true),
+        ("before:2026-12-24", "", true),
+        ("max-age:1s", "", false),
+    ] {
+        let article = post()
+        article.entry.published = parse_feed_date(date)
+        let filter = read_rules(Rules { block: "EntryDate=$rule" }, NOON)?
+        assert drops(filter, article, NOON) == found
+    }
+}
+
+test "says which rule is unusable, and why" {
+    for (line, reason) in [
+        (" EntryTitle ", "the rule \"EntryTitle\" has no \"=\""),
+        ("Title = x", "the rule \"Title = x\" is for an unknown field"),
+        ("EntryTitle=(live", "the pattern \"(live\" is not valid: a group needs `)`"),
+    ] {
+        assert why_unusable(Rules { block: "EntryURL=fine\n$line" }) == reason
+        assert why_unusable(Rules { keep: line.clone() }) == reason
+    }
+    assert why_unusable(Rules { blocklist: "(live" }) == "the pattern \"(live\" is not valid: a group needs `)`"
+    assert why_unusable(Rules { keeplist: "(live" }) == "the pattern \"(live\" is not valid: a group needs `)`"
+    for date in [
+        "", "yesterday", "before", "before:", "before:2026-13-01", "after:9999-01-01", "between:2026-01-01", "since:2026-01-01",
+        "max-age:", "max-age:5", "max-age:d", "max-age:1w", "max-age:-1d", "max-age:1.5h", "max-age:99999999999d",
+    ] {
+        assert why_unusable(Rules { block: "EntryDate=$date" }) == "the rule \"EntryDate=$date\" has no valid date or age"
+    }
+}
+
+// The README lists how patterns differ from Miniflux's. When this fails, its table needs a change too.
+test "reads patterns the way the README says" {
+    for (pattern, text, found) in [
+        ("^\\w\\d\\s$", "é٣\u{a0}", true),
+        ("\\bé", "aé", false),
+        ("a\\{2}", "a{2}", true),
+        ("[\\[(]ad", "[ad]", true),
+        ("^[a-z&&[^aeiou]]+$", "rhythm", true),
+        ("^[a-z&&[^aeiou]]+$", "rhyme", false),
+        ("[a&b]", "&", true),
+        ("\\<b", "a b", true),
+        ("a<b", "a<b", true),
+        ("\\x53", "S", true),
+    ] {
+        assert regex.is_match(compile(pattern)?, text) == found
+    }
+    for pattern in ["{ad}", "a{", "[[(]", "\\Qa\\E", "\\123"] {
+        assert why_unusable(Rules { blocklist: pattern.clone() }) != "usable"
+    }
+}

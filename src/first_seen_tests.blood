@@ -67,6 +67,18 @@ test "a feed that does not load keeps its dates" {
     }
 }
 
+test "dates what the rules drop too, so that the first entry they keep is new" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("dates")?
+        defer std.r#test.TempDir.close(move dir)?
+        let path = dir.join(DATES_FILE)?
+        let feeds = manga(["1"])
+        feeds[0].entries[0].dropped = true
+        date_by_first_sight(mut feeds, path, std.time.Timestamp { ns: DAY * 1_000_000_000 })?
+        assert on_day(path, 2, ["2", "1"])? == [2, -1]
+    }
+}
+
 test "leaves entries alone that have a date, and says when the file is no database" {
     provide { std.sys.Host } {
         let dir = std.r#test.TempDir.with_prefix("dates")?

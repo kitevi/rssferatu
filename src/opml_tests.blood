@@ -14,6 +14,12 @@ test "reads the feeds in a Miniflux export and skips its folder" {
             site: .Some("https://lucumr.pocoo.org/"),
         }
         for source in sources { assert source.title != "_" }
+        assert [source.rules.clone() for source in sources if source.rules != Rules {}] == [
+            Rules { keeplist: "sale" },
+            Rules { blocklist: "LIVE" },
+            Rules { keeplist: "Favorite Albums|Recommendations Corner" },
+            Rules { keep: "EntryContent=(?i)shane\\s+gillis" },
+        ]
     }
 }
 
@@ -41,11 +47,12 @@ test "takes hand-written lists" {
         <outline text='Folder'><outline text='A' xmlUrl=' https://a/feed ' /></outline>
         <!-- <outline text='Off' xmlUrl='https://off/feed' /> -->
         <outline text='A again' xmlUrl='https://a/feed' />
-        <outline xmlUrl='https://b/feed' htmlUrl='https://b/' />
+        <outline xmlUrl='https://b/feed' htmlUrl='https://b/' miniflux:blocklistRules=' ad ' miniflux:blockFilterEntryRules='EntryTag=x&#10;EntryTag=y' />
         <outline text='Not a feed' />
     </body></opml>")?
     assert sources == [
         Source { title: "A", url: "https://a/feed", site: .None },
-        Source { title: "https://b/feed", url: "https://b/feed", site: .Some("https://b/") },
+        // A space can be part of a pattern.
+        Source { title: "https://b/feed", url: "https://b/feed", site: .Some("https://b/"), rules: Rules { blocklist: " ad ", block: "EntryTag=x\nEntryTag=y" } },
     ]
 }

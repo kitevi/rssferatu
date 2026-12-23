@@ -1,0 +1,135 @@
+namespace rssferatu
+
+/// The filter rules of a feed, as a Miniflux export lists them.
+@derive(Eq, Show)
+priv struct Rules {
+    /// One pattern each, for the address, title, author and tags of an entry.
+    blocklist: str = "",
+    keeplist: str = "",
+    /// One rule a line, such as `EntryTitle=(?i)^live`.
+    block: str = "",
+    keep: str = "",
+}
+
+/// Why a feed's rules cannot be used.
+@derive(Eq, Show)
+priv struct RuleError { reason: str }
+
+/// Rules ready for use. An entry is dropped when a `block` rule matches it, and also when there are
+/// `keep` rules and none of them does.
+priv struct Filter { block: Vec<Rule>, keep: Vec<Rule> }
+
+priv enum Rule {
+    /// The pattern is found in one of these parts of the entry.
+    Text { parts: Vec<Part>, pattern: regex.Matcher },
+    /// The entry dates from between these times, in Unix seconds.
+    Date { after: i64, before: i64 },
+}
+
+@derive(Copy, Eq, Show)
+priv enum Part { Title, Address, Comments, Content, Author, Tag }
+
+priv fn read_rules(rules: Rules, now: i64) -> Filter fails { RuleError } {
+    let block = read_lines(rules.block, now)?
+    let keep = read_lines(rules.keep, now)?
+    if !rules.blocklist.is_empty() { block.push(list_rule(rules.blocklist)?) }
+    // Miniflux skips this list when the feed has keep rules of the newer kind.
+    if keep.is_empty() && !rules.keeplist.is_empty() { keep.push(list_rule(rules.keeplist)?) }
+    Filter { block, keep }
+}
+
+priv fn list_rule(pattern: str) -> Rule fails { RuleError } {
+    .Text { parts: [.Address, .Title, .Author, .Tag], pattern: compile(pattern)? }
+}
+
+priv fn read_lines(text: str, now: i64) -> Vec<Rule> fails { RuleError } {
+    let rules: Vec<Rule> = []
+    for line in text.lines() {
+        if !line.trim().is_empty() { rules.push(read_rule(line, now)?) }
+    }
+    rules
+}
+
+/// `Field=pattern`, where spaces around both do not count.
+priv fn read_rule(line: str, now: i64) -> Rule fails { RuleError } {
+    let halves = [half.trim() for half in line.splitn("=", 2)]
+    if halves.len() < 2 { fail RuleError { reason: "the rule \"${line.trim()}\" has no \"=\"" } }
+    let part: Part = match halves[0] {
+        "EntryTitle" => .Title,
+        "EntryURL" => .Address,
+        "EntryCommentsURL" => .Comments,
+        "EntryContent" => .Content,
+        "EntryAuthor" => .Author,
+        "EntryTag" => .Tag,
+        "EntryDate" => return date_rule(halves[1], now) ?? fail RuleError { reason: "the rule \"${line.trim()}\" has no valid date or age" },
+        _ => fail RuleError { reason: "the rule \"${line.trim()}\" is for an unknown field" },
+    }
+    .Text { parts: [part], pattern: compile(halves[1])? }
+}
+
+priv fn compile(pattern: str) -> regex.Matcher fails { RuleError } {
+    try { regex.Matcher.compile(pattern, regex.CompileOptions { budget: .Runtime })? } catch {
+        regex.Refused { why, .. } => fail RuleError { reason: "the pattern \"$pattern\" is not valid: $why" },
+    }
+}
+
+/// `future`, `before:2024-01-01`, `after:2024-01-01`, `between:2024-01-01,2025-01-01` or `max-age:30d`.
+priv fn date_rule(text: str, now: i64) -> Option<Rule> {
+    let (always, never) = (std.i64.MIN, std.i64.MAX)
+    if text == "future" { return .Some(.Date { after: now, before: never }) }
+    let halves = text.splitn(":", 2)
+    if halves.len() < 2 { return .None }
+    let value = halves[1].clone()
+    match halves[0] {
+        "before" => .Some(.Date { after: always, before: midnight(value)? }),
+        "after" => .Some(.Date { after: midnight(value)?, before: never }),
+        "between" => {
+            let days = value.split(",")
+            if days.len() != 2 { return .None }
+            .Some(.Date { after: midnight(days[0])?, before: midnight(days[1])? })
+        },
+        "max-age" => .Some(.Date { after: always, before: now - age_seconds(value)? }),
+        _ => .None,
+    }
+}
+
+priv fn midnight(day: str) -> Option<i64> { .Some(unix_seconds(parse_feed_date("${day}T00:00:00Z")?)) }
+
+/// `30d`, or hours, minutes and seconds such as `1h30m`.
+priv fn age_seconds(text: str) -> Option<i64> {
+    // Enough for 273,000 years, and too short to overflow.
+    if text.is_empty() || text.len() > 9 { return .None }
+    let seconds: u64 = 0
+    let rest = text.clone()
+    for (unit, worth) in [("d", 86_400u64), ("h", 3_600), ("m", 60), ("s", 1)] {
+        let halves = rest.splitn(unit, 2)
+        if halves.len() < 2 { continue }
+        seconds += parse_digits(halves[0])? * worth
+        rest = halves[1].clone()
+    }
+    if rest.is_empty() { .Some(seconds.to_i64()) } else { .None }
+}
+
+/// Whether the rules leave `article` out.
+priv fn drops(filter: Filter, article: Article, now: i64) -> bool {
+    let blocked = filter.block.any { rule => matches(rule, article, now) }
+    blocked || !filter.keep.is_empty() && !filter.keep.any { rule => matches(rule, article, now) }
+}
+
+/// An entry without a date counts as new.
+priv fn matches(rule: Rule, article: Article, now: i64) -> bool {
+    match rule {
+        .Text { parts, pattern } => parts.any { part => match part {
+            .Title => regex.is_match(pattern, article.entry.title),
+            .Address => regex.is_match(pattern, article.address),
+            .Comments => regex.is_match(pattern, article.comments),
+            .Content => regex.is_match(pattern, article.content),
+            .Author => regex.is_match(pattern, article.author),
+            .Tag => article.tags.any { tag => regex.is_match(pattern, tag) },
+        } },
+        .Date { after, before } => {
+            let at = if article.entry.published is .Some(date) { unix_seconds(date) } else { now }
+            after < at && at < before
+        },
+    }
+}

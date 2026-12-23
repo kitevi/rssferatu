@@ -22,12 +22,14 @@ priv const PAGE_POLICY: str = "default-src 'none'; style-src 'unsafe-inline'; ba
 /// One entry on the page.
 priv struct Row { title: str, link: Option<str>, source: str, date: std.time.Timestamp }
 
-/// The page: the newest entries, and the feeds that do not load. An entry whose age nobody knows is
-/// left out. Titles and addresses come from strangers, so nothing of theirs goes through `raw`.
+/// The page: the newest entries, and the feeds that do not load. An entry that its feed's rules drop
+/// or whose age nobody knows is left out. Titles and addresses come from strangers, so nothing of
+/// theirs goes through `raw`.
 priv fn front_page(news: News) -> http.SafeHtml needs { std.sys.Clock } {
     let rows: Vec<Row> = []
     for feed in news.feeds {
         for entry in feed.entries {
+            if entry.dropped { continue }
             let known = if entry.published is .Some(_) { entry.published } else { entry.seen }
             let .Some(date) = known else { continue }
             rows.push(Row {

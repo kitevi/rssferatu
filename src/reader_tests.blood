@@ -60,6 +60,33 @@ test "asks for news once an hour, naming the copy it has" {
     }
 }
 
+test "applies a feed's rules, and asks it again as soon as they change" {
+    provide {
+        http.Client.Stub(http.ClientStubConfig.empty()), std.sys.MemFs, std.sys.Clock.Test,
+        std.sys.Stdio.Capture, std.tasks.PoolTasks,
+    } {
+        let headers = http.ClientHeaders.new()
+        headers.set("ETag", "\"one\"")?
+        http.ClientStubCtrl.add_route(http.StubRoute.ok(.Get, .Url { url: A }, 200, move headers, std.bytes.of_str(rss(["Live", "Album"]))))
+        let news = News {}
+        for (blocked, kept, problem, requests) in [
+            ("Live", "Album", "", 1u64),
+            ("Live", "Album", "", 1),
+            ("Album", "Live", "", 2),
+            ("(", "", "the pattern \"(\" is not valid: a group needs `)`", 2),
+            ("", "Live, Album", "", 3),
+        ] {
+            std.sys.Fs.write(LIST, std.bytes.of_str("<opml><body><outline xmlUrl='$A' miniflux:blocklistRules='$blocked'/></body></opml>"))?
+            read_round(mut news, test_plan())
+            assert std.text.join([entry.title.clone() for entry in news.feeds[0].entries if !entry.dropped], ", ") == kept
+            assert (news.feeds[0].problem ?? "") == problem
+            assert http.ClientStubCtrl.request_count() == requests
+        }
+        // A server told of the copy could answer that nothing is new.
+        for sent in http.ClientStubCtrl.requests() { assert sent.headers.get("If-None-Match") is .None }
+    }
+}
+
 test "keeps the entries of a feed that stops loading, and says why" {
     provide {
         http.Client.Stub(http.ClientStubConfig.empty()), std.sys.MemFs, std.sys.Clock.Test,

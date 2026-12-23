@@ -23,13 +23,57 @@ tar -xzf rssferatu_*_linux_amd64.tar.gz
 
 ## Feeds
 
-Put your feeds in `rssferatu.opml` beside the binary. An export from another reader works, but extras such as Miniflux's filter rules are ignored. Plain `http://` addresses work too, but nothing protects what they send.
+Put your feeds in `rssferatu.opml` beside the binary. An export from another reader works. Plain `http://` addresses work too, but nothing protects what they send.
 
 The page lists titles, sources and dates, newest first. No article text, no images, no scripts. Feeds go by their name in the list, except YouTube playlists called "Videos": those go by their channel.
 
 The list is read again every 10 minutes, and each feed is asked for news every hour. Break the file and the last good list stays in use, while the page says what is wrong.
 
 Entries without a date get the day they were first seen here. Those a feed already had when it was first read stay hidden, because nobody knows how old they are. `rssferatu.sqlite`, beside the binary, remembers this across restarts and forgets an entry 90 days after it left its feed.
+
+## Filters
+
+[Miniflux's filtering rules][feed rules] work here too. They are attributes of a feed in `rssferatu.opml`, and a Miniflux export already has them:
+
+```xml
+<outline text="A band" xmlUrl="https://example.com/feed.xml"
+         miniflux:blockFilterEntryRules="EntryTitle=(?i)\blive\b&#10;EntryDate=max-age:30d"/>
+```
+
+| Attribute | Miniflux's documentation |
+| --- | --- |
+| `miniflux:blocklistRules` | [Regex-Based Blocking Filters][feed rules] |
+| `miniflux:keeplistRules` | [Regex-Based Keep Filters][feed rules] |
+| `miniflux:blockFilterEntryRules` | [Entry Blocking Rules][entry rules] |
+| `miniflux:keepFilterEntryRules` | [Entry Allow Rules][entry rules] |
+
+The [fields][format], [date patterns], [processing order] and [examples] described there apply here too, except that:
+
+- In XML, the line break between two rules is `&#10;`, and `<`, `&` and `"` are `&lt;`, `&amp;` and `&quot;`.
+- There are no global rules, and Miniflux does not export its own. Repeat them on each feed.
+- `max-age` takes whole days, hours, minutes and seconds, but nothing smaller. They can be combined: `1d12h`.
+- A changed rule applies as soon as the list is read again, also to entries you have already seen.
+- A feed with a broken rule shows no entries. It is listed as not loading, with the reason.
+- Rewrite and scraper rules are ignored, so `EntryContent` is always the text in the feed itself.
+
+Patterns follow the same [RE2 syntax], except for these:
+
+| Pattern | Here |
+| --- | --- |
+| `\w` `\d` `\s` `\b` | Not limited to ASCII: `\w` matches `é`, and `\s` matches a non-breaking space. |
+| `{` | Only starts a repetition such as `{2,3}`. For the character, write `\{`. |
+| `[` inside `[...]` | Starts a set within the set. For the character, write `\[`. |
+| `&&` `--` `~~` inside `[...]` | Combine sets, as in `[a-z&&[^aeiou]]`. For the character, write it once. |
+| `\<` `\>` | The start and the end of a word. For the characters, leave out the `\`. |
+| `\Q...\E` `\123` | Not supported. Put `\` before each special character, and write `\x53` for a character code. |
+
+[feed rules]: https://github.com/miniflux/v2/blob/main/docs/rules.md#feed-filtering-rules
+[entry rules]: https://github.com/miniflux/v2/blob/main/docs/rules.md#entry-filtering-rules
+[format]: https://github.com/miniflux/v2/blob/main/docs/rules.md#format
+[date patterns]: https://github.com/miniflux/v2/blob/main/docs/rules.md#date-patterns
+[processing order]: https://github.com/miniflux/v2/blob/main/docs/rules.md#processing-order
+[examples]: https://github.com/miniflux/v2/blob/main/docs/rules.md#examples
+[RE2 syntax]: https://github.com/google/re2/wiki/Syntax
 
 ## Configure
 
