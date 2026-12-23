@@ -1,0 +1,63 @@
+namespace rssferatu
+
+/// Enough for slips of the finger, and useless for guessing.
+priv const MAX_WRONG_TRIES: u64 = 10
+priv const TRIES_PERIOD_MINUTES: u64 = 60
+priv const COOKIE: str = "rssferatu"
+/// 400 days, the most that browsers allow.
+priv const COOKIE_SECONDS: u64 = 34_560_000
+
+/// Keeps the bookmarks to those who know the passphrase. Without a passphrase there are none.
+priv struct Gate {
+    passphrase: Option<str> = .None,
+    /// Random, and kept in the database, so that browsers stay remembered after a restart.
+    secret: str = "",
+    wrong: u64 = 0,
+    /// When the first of these wrong tries was, by the monotonic clock.
+    since: u64 = 0,
+}
+
+/// What came of trying a passphrase.
+@derive(Copy, Eq, Show)
+priv enum Try { Right, Wrong, TooMany { minutes: u64 } }
+
+/// Everyone's wrong tries count together: behind a proxy, all visitors come from the same address.
+priv fn try_passphrase(mut gate: Gate, typed: str, now: u64) -> Try {
+    let minutes = (now - gate.since) / 60_000_000_000
+    if minutes >= TRIES_PERIOD_MINUTES { gate.wrong = 0 }
+    if gate.wrong >= MAX_WRONG_TRIES { return .TooMany { minutes: TRIES_PERIOD_MINUTES - minutes } }
+    let right = gate.passphrase is .Some(passphrase) && std.crypto.ct_eq(std.bytes.of_str(one_line(typed)), std.bytes.of_str(passphrase))
+    if right {
+        gate.wrong = 0
+        return .Right
+    }
+    if gate.wrong == 0 { gate.since = now }
+    gate.wrong += 1
+    .Wrong
+}
+
+/// Makes a browser remember that it has given the passphrase, and whether it did so over https. The
+/// cookie tells nothing about the passphrase, and is worthless once that changes. It names no path, so
+/// that a browser only sends it to the folder that a proxy serves this program from.
+priv fn remember(gate: Gate, https: bool) -> str {
+    let value = http.Cookie.sign(cookie_key(gate), if https { "https" } else { "http" })
+    "$COOKIE=$value; Max-Age=$COOKIE_SECONDS; SameSite=Lax; HttpOnly${if https { "; Secure" } else { "" }}"
+}
+
+/// Whether the browser that sent `req` gave the passphrase over https, or `.None` when it never gave it.
+priv fn remembered(gate: Gate, req: http.Request) -> Option<bool> {
+    if gate.passphrase is .None { return .None }
+    let cookie = http.Cookie.get(req.header("Cookie")?, COOKIE)?
+    .Some(http.Cookie.verify(cookie_key(gate), cookie)? == "https")
+}
+
+priv fn cookie_key(gate: Gate) -> Vec<u8> { std.bytes.of_str("${gate.secret} ${gate.passphrase.clone() ?? ""}") }
+
+/// Whether `req` does not come from a page of another site. Cookies alone do not tell: to them, everything
+/// on this machine is one site, whatever its port. Programs that are not browsers send neither header.
+priv fn from_own_page(req: http.Request) -> bool {
+    if req.header("Sec-Fetch-Site") is .Some(site) { return site == "same-origin" || site == "none" }
+    let .Some(origin) = req.header("Origin") else { return true }
+    let host = req.header("Host") ?? ""
+    origin == "https://$host" || origin == "http://$host"
+}

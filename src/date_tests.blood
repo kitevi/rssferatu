@@ -5,7 +5,7 @@ test "reads every date style seen in real feeds" {
     assert noon is .Some(_)
     for text in [
         "2026-12-23T12:00:00+00:00",
-        "2026-12-23T13:00:00.000+01:00",
+        "2026-12-23T13:00:00.345+01:00",
         "Wed, 23 Dec 2026 12:00:00 GMT",
         "Wed, 23 Dec 2026 12:00:00 +0000",
         "Wed, 23 Dec 2026 07:00:00 EST",

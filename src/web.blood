@@ -1,0 +1,125 @@
+namespace rssferatu
+
+priv const MAX_FORM_BYTES: u64 = 4_096
+
+/// What the server and the reader share. Only whoever holds it may use the database.
+priv struct State { store: str, news: News, gate: Gate }
+
+/// One page of a list.
+@derive(Copy, Eq, Show)
+priv struct Page { shelf: Shelf, from: Option<Place> = .None }
+
+/// What a form asks for: to add or remove a bookmark, if any, and which page to show then.
+@derive(Copy, Eq, Show)
+priv struct Wish { entry: Option<i64> = .None, bookmark: bool = false, page: Page }
+
+/// Serves the news to everyone, and the bookmarks to those who know the passphrase.
+priv layer ReaderApp(state: std.sync.Shared<std.sync.Mutex<State>>): http.App needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(.Get, "/", 0u32)?
+        b.add(.Get, "/bookmarks", 1u32)?
+        b.add_with_plan(.Post, "/bookmarks", 2u32, .Buffer { max_bytes: .Some(MAX_FORM_BYTES) })?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        if http.unmatched_response(req) is .Some(refusal) { return refusal }
+        std.sync.Shared.with_mutex(state) { mut state => respond(mut state, req) }
+            // Other sites learn nothing, but our own forms still say where they come from.
+            .with_header("Referrer-Policy", "same-origin")
+            .with_header("Cache-Control", "private, no-cache")
+    }
+}
+
+/// The state to start with. Its pages show what is stored until the feeds have been read.
+priv fn first_state(store: str, passphrase: Option<str>) -> State
+    needs { std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Stdio } fails { std.os.Errno } {
+    let random = std.enc.hex_str(std.sys.Random.bytes(32)?)
+    let gate = try { Gate { passphrase: passphrase.clone(), secret: prepare_store(store, random)? } } catch {
+        err => {
+            log_line("bookmarks: off, because of $STORE_FILE: ${bsqlite.error_text(err)}")
+            Gate {}
+        },
+    }
+    State { store: store.clone(), news: News { notices: ["Reading your feeds. Reload this page in a few seconds."] }, gate }
+}
+
+priv fn respond(mut state: State, req: http.Request) -> http.Response needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    let known = remembered(state.gate, req)
+    if req.route_id() == 2 { return obey(mut state, req, known is .Some(_)) }
+    let shelf: Shelf = if req.route_id() == 0 { .News } else { .Bookmarks }
+    if shelf == .Bookmarks && state.gate.passphrase is .None { return http.Response.status(404u16) }
+    let query = http.Form.parse(std.text.from_utf8_lossy(req.query()))
+    let page = Page { shelf, from: read_place(form_value(query, "before")) }
+    if shelf == .Bookmarks && known is .None { return ask_passphrase(state, 403u16, "", Wish { page }) }
+    let listing = try { list(state.store, page)? } catch { err => return store_trouble(err) }
+    if known is .None { for row in mut listing.rows { row.bookmarked = false } }
+    let reply = http.Response.html(200u16, list_page(page, listing, state.news, state.gate.passphrase is .Some(_)))
+        .with_header("Content-Security-Policy", PAGE_POLICY)
+    // Every visit counts, so only a browser that stays away is asked again.
+    if known is .Some(https) { reply.with_header("Set-Cookie", remember(state.gate, https)) } else { reply }
+}
+
+/// Does what a form asks for, if it comes with the passphrase or from a browser that is `known`.
+priv fn obey(mut state: State, req: http.Request, known: bool) -> http.Response needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    if state.gate.passphrase is .None { return http.Response.status(404u16) }
+    if !from_own_page(req) { return http.Response.text(403u16, "This form comes from another site. If it does not, the proxy in between has to keep the Host header.\n") }
+    let form = http.Form.parse(std.text.from_utf8_lossy(req.body_bytes()))
+    let wish = read_wish(form)
+    if !known {
+        let .Some(typed) = http.Form.get_cloned(form, "passphrase") else { return ask_passphrase(state, 403u16, "", wish) }
+        match try_passphrase(mut state.gate, typed, std.sys.Clock.now()) {
+            .Right => {},
+            .Wrong => {
+                log_line("bookmarks: wrong passphrase, ${state.gate.wrong} of $MAX_WRONG_TRIES tries this hour")
+                return ask_passphrase(state, 403u16, "That is not the passphrase.", wish)
+            },
+            .TooMany { minutes } => return ask_passphrase(state, 429u16, "Too many wrong tries. The next one is possible in $minutes min.", wish),
+        }
+    }
+    let address = page_address(wish.page)
+    if wish.entry is .Some(id) {
+        try { set_bookmark(state.store, id, wish.bookmark, unix_seconds(std.sys.Clock.wall()))? } catch { err => return store_trouble(err) }
+        address.push("#e$id")
+    }
+    let https = (req.header("Origin") ?? "").starts_with("https://")
+    http.Response.empty(303u16).with_header("Location", address).with_header("Set-Cookie", remember(state.gate, https))
+}
+
+priv fn ask_passphrase(state: State, status: u16, trouble: str, wish: Wish) -> http.Response {
+    http.Response.html(status, passphrase_page((state.gate.passphrase.clone() ?? "").char_count(), trouble, wish))
+        .with_header("Content-Security-Policy", passphrase_policy())
+}
+
+priv fn store_trouble(err: bsqlite.Error) -> http.Response {
+    http.Response.text(500u16, "Cannot use $STORE_FILE: ${bsqlite.error_text(err)}.\n")
+}
+
+priv fn read_wish(form: Vec<(str, str)>) -> Wish {
+    let shelf: Shelf = if form_value(form, "shelf") == "news" { .News } else { .Bookmarks }
+    let added = read_number(form_value(form, "add"))
+    Wish {
+        entry: if added is .Some(_) { added } else { read_number(form_value(form, "remove")) },
+        bookmark: added is .Some(_),
+        page: Page { shelf, from: read_place(form_value(form, "before")) },
+    }
+}
+
+priv fn form_value(form: Vec<(str, str)>, name: str) -> str { http.Form.get_cloned(form, name) ?? "" }
+
+/// Relative, so that it also works behind a proxy that serves this program from a folder.
+priv fn page_address(page: Page) -> str {
+    let path = match page.shelf { .News => "./", .Bookmarks => "bookmarks" }
+    if page.from is .Some(place) { "$path?before=${write_place(place)}" } else { path }
+}
+
+priv fn write_place(place: Place) -> str { "${place.at}.${place.id}" }
+
+priv fn read_place(text: str) -> Option<Place> {
+    let halves = text.split(".")
+    if halves.len() != 2 { return .None }
+    .Some(Place { at: read_number(halves[0])?, id: read_number(halves[1])? })
+}
+
+priv fn read_number(text: str) -> Option<i64> {
+    try { .Some(std.num.parse_i64(text)?) } catch { std.Malformed { .. } | std.Overflow { .. } => .None }
+}

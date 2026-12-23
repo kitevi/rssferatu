@@ -10,7 +10,7 @@
 
 No plugins. No themes. No accounts. No cloud. Your feeds belong in a file you can read, and you will like it that way.
 
-> **Status:** alive, and feeding. It reads your feeds, applies their filter rules, serves what's left as one page on `127.0.0.1:8080`, and updates itself from GitHub releases.
+> **Status:** alive, and feeding. It reads your feeds, applies their filter rules, serves what's left on `127.0.0.1:8080`, keeps your bookmarks, and updates itself from GitHub releases.
 
 ## Install
 
@@ -25,11 +25,13 @@ tar -xzf rssferatu_*_linux_amd64.tar.gz
 
 Put your feeds in `rssferatu.opml` beside the binary. An export from another reader works. Plain `http://` addresses work too, but nothing protects what they send.
 
-The page lists titles, sources and dates, newest first. No article text, no images, no scripts. Feeds go by their name in the list, except YouTube playlists called "Videos": those go by their channel.
+The page lists titles, sources and dates, newest first and 100 at a time. No article text, no images, no scripts. Feeds go by their name in the list, except YouTube playlists called "Videos": those go by their channel.
 
 The list is read again every 10 minutes, and each feed is asked for news every hour. Break the file and the last good list stays in use, while the page says what is wrong.
 
-Entries without a date get the day they were first seen here. Those a feed already had when it was first read stay hidden, because nobody knows how old they are. `rssferatu.sqlite`, beside the binary, remembers this across restarts and forgets an entry 90 days after it left its feed.
+Every entry is kept in `rssferatu.sqlite`, beside the binary, until 90 days after it left its feed. So you also find what came and went while you weren't looking. With 120 feeds, the file levels off at about 16 MB.
+
+Entries without a date get the day they were first seen here. Those a feed already had when it was first read stay hidden, because nobody knows how old they are.
 
 ## Filters
 
@@ -52,7 +54,8 @@ The [fields][format], [date patterns], [processing order] and [examples] describ
 - In XML, the line break between two rules is `&#10;`, and `<`, `&` and `"` are `&lt;`, `&amp;` and `&quot;`.
 - There are no global rules, and Miniflux does not export its own. Repeat them on each feed.
 - `max-age` takes whole days, hours, minutes and seconds, but nothing smaller. They can be combined: `1d12h`.
-- A changed rule applies as soon as the list is read again, also to entries you have already seen.
+- A changed rule applies as soon as the list is read again, and to everything stored: entries you have already seen can go, and dropped ones come back.
+- `EntryDate` is the date on the page. For an entry without one, that is the day it was first seen.
 - A feed with a broken rule shows no entries. It is listed as not loading, with the reason.
 - Rewrite and scraper rules are ignored, so `EntryContent` is always the text in the feed itself.
 
@@ -75,6 +78,22 @@ Patterns follow the same [RE2 syntax], except for these:
 [examples]: https://github.com/miniflux/v2/blob/main/docs/rules.md#examples
 [RE2 syntax]: https://github.com/google/re2/wiki/Syntax
 
+## Bookmarks
+
+Choose a passphrase in `rssferatu.toml`, restart, and every entry gets a ☆:
+
+```toml
+passphrase = "..."  # at least 6 characters, above any [rewrite]
+```
+
+The news stays open to everyone who can reach the page. Making, seeing and removing bookmarks takes the passphrase, once per browser. After that, a browser stays unlocked unless it stays away for 400 days. A new passphrase locks them all.
+
+You don't have to press Enter: the passphrase is sent as soon as it is complete, by the only script in here. For that, the page tells everyone how many characters it has, so don't choose a common word. After 10 wrong tries, nobody can try again until an hour after the first of them. Browsers that are already unlocked don't notice.
+
+Bookmarks stay until you remove them, whatever becomes of the entry, its feed or your filters. A removed one can be put back for ten minutes. They live in `rssferatu.sqlite`, so back it up.
+
+rssferatu only answers on the machine it runs on. If you put a proxy in front of it to read elsewhere, use one with `https://`, or others can read the passphrase on its way. If others have accounts on that machine, `chmod 700` the folder, because the passphrase and your bookmarks are in it.
+
 ## Configure
 
 Drop `rssferatu.toml` beside the binary. Everything in it is optional:
@@ -82,12 +101,13 @@ Drop `rssferatu.toml` beside the binary. Everything in it is optional:
 ```toml
 port = 8080         # 1-65535
 self_update = true
+passphrase = "..."  # at least 6 characters, turns on bookmarks
 
 [rewrite]
 "https://example.com/" = "http://example.com:8080/"
 ```
 
-Unknown settings are an error. Opinions are strict here.
+Unknown settings are an error. Opinions are strict here. `port` and `passphrase` are read when it starts, the others while it runs.
 
 `[rewrite]` fetches feeds from somewhere else than `rssferatu.opml` says: where an address starts with the left side, the right side takes its place. If several match, the longest wins. The list itself stays as it is, so you can drop in a fresh export at any time. Changes apply when the list is read again. The new address has to be a public one: Blood refuses private ones such as `127.0.0.1`.
 

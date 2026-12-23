@@ -6,25 +6,17 @@ priv const MAX_FEED_TOKEN_BYTES: u64 = 4_194_304
 /// rules for titles find the same here.
 priv const MAX_EXCERPT_CHARS: u64 = 100
 
-/// What the page shows of one feed entry. The text comes from strangers: it is never markup here,
-/// and the page escapes it.
+/// One entry of a feed. The text comes from strangers: it is never markup here, and the page escapes
+/// it.
 @derive(Eq, Show)
 priv struct Entry {
+    /// What tells it apart from the others in its feed, also after its title has changed.
+    guid: str,
     title: str,
+    /// Its own address, or that of its feed's site.
     link: Option<str>,
     published: Option<std.time.Timestamp>,
-    /// When an entry without a date was first seen here, if that is known.
-    seen: Option<std.time.Timestamp> = .None,
-    /// Whether the rules of its feed leave it out. It is dated all the same, so that it has its real
-    /// age when the rules change.
-    dropped: bool = false,
-}
-
-/// An entry with everything else that rules can ask about.
-@derive(Eq, Show)
-priv struct Article {
-    entry: Entry,
-    address: str = "",
+    // The rest is only here because rules can ask about it.
     author: str = "",
     tags: Vec<str> = [],
     content: str = "",
@@ -34,20 +26,22 @@ priv struct Article {
 
 /// A feed's entries, in its order, and who publishes it.
 @derive(Eq, Show)
-priv struct Document { articles: Vec<Article>, author: str }
+priv struct Document { entries: Vec<Entry>, author: str }
 
 /// Why a document could not be read as a feed.
 @derive(Eq, Show)
 priv struct FeedError { reason: str }
 
 @derive(Copy, Eq, Show)
-priv enum Field { Title, Link, Guid, Published, Updated, Content, Summary, Description, Author, Tag, Comments }
+priv enum Field { Guid, Permalink, Title, Link, Published, Updated, Content, Summary, Description, Author, Tag, Comments }
 
 /// The pieces of the entry being read, or of the feed itself, which uses the same elements.
 priv struct Draft {
+    guid: str = "",
+    /// The guid, when it is also an address.
+    permalink: Option<str> = .None,
     title: str = "",
     link: Option<str> = .None,
-    guid: Option<str> = .None,
     published: Option<std.time.Timestamp> = .None,
     updated: Option<std.time.Timestamp> = .None,
     content: str = "",
@@ -74,7 +68,7 @@ priv fn parse_feed(raw: [u8]) -> Document fails { FeedError } {
     let (home, base) = (0u64, 0u64)
     let draft = Draft {}
     let feed = Draft {}
-    let entries: Vec<Draft> = []
+    let drafts: Vec<Draft> = []
     let parent = ""
     let field: Option<Field> = .None
     let field_depth: u64 = 0
@@ -120,7 +114,7 @@ priv fn parse_feed(raw: [u8]) -> Document fails { FeedError } {
                     fill(mut draft, done, text)
                     field = .None
                 } else if base > home && depth == base {
-                    entries.push(std.mem.replace(mut draft, Draft {}))
+                    drafts.push(std.mem.replace(mut draft, Draft {}))
                     std.mem.swap(mut draft, mut feed)
                     base = home
                 }
@@ -132,8 +126,8 @@ priv fn parse_feed(raw: [u8]) -> Document fails { FeedError } {
     if !rooted { fail FeedError { reason: "it is not an RSS or Atom feed" } }
     if depth > 0 { fail FeedError { reason: "it ends too early" } }
     // Outside its entries, `draft` describes the feed.
-    let articles = [finish_article(entry, draft) for entry in entries]
-    Document { articles, author: draft.author.clone() }
+    let entries = [finish_entry(entry, draft) for entry in drafts]
+    Document { entries: tell_apart(entries), author: draft.author.clone() }
 }
 
 /// Feed bytes as UTF-8. Some feeds declare ISO-8859-1 and then send UTF-8, so the bytes decide: only
@@ -165,6 +159,7 @@ priv fn read_attributes(mut draft: Draft, path: str, token: xml.Token, buf: [u8]
 
 priv fn atom_field(path: str) -> Option<Field> {
     match path {
+        "id" => .Some(.Guid),
         "title" => .Some(.Title),
         "published" => .Some(.Published),
         "updated" => .Some(.Updated),
@@ -182,7 +177,7 @@ priv fn rss_field(path: str, token: xml.Token, buf: [u8]) -> Option<Field> {
         "title" => .Some(.Title),
         "link" => .Some(.Link),
         // A guid is the article's address unless it says otherwise.
-        "guid" => if (attribute(token, buf, "isPermaLink") ?? "true") == "true" { .Some(.Guid) } else { .None },
+        "guid" => .Some(if (attribute(token, buf, "isPermaLink") ?? "true") == "true" { .Permalink } else { .Guid }),
         "pubDate" => .Some(.Published),
         "content:encoded" => .Some(.Content),
         "description" => .Some(.Summary),
@@ -195,10 +190,14 @@ priv fn rss_field(path: str, token: xml.Token, buf: [u8]) -> Option<Field> {
 
 priv fn fill(mut draft: Draft, field: Field, text: str) {
     match field {
+        .Guid => { draft.guid = text.trim() },
+        .Permalink => {
+            draft.guid = text.trim()
+            draft.permalink = web_address(text)
+        },
         // Many feeds escape their titles twice, so this decodes once more.
         .Title => { draft.title = one_line(xml.decode(text)) },
         .Link => { draft.link = web_address(text) },
-        .Guid => { draft.guid = web_address(text) },
         .Published => { draft.published = parse_feed_date(text) },
         .Updated => { draft.updated = parse_feed_date(text) },
         .Content => { draft.content = text.clone() },
@@ -209,7 +208,7 @@ priv fn fill(mut draft: Draft, field: Field, text: str) {
             let name = one_line(text)
             draft.author = if draft.author.is_empty() { name } else { "${draft.author}, $name" }
         },
-        .Tag => if !text.trim().is_empty() { draft.tags.push(text.trim()) },
+        .Tag => if !text.trim().is_empty() { draft.tags.push(one_line(text)) },
         .Comments => { draft.comments = web_address(text) ?? "" },
     }
 }
@@ -219,24 +218,37 @@ priv fn web_address(text: str) -> Option<str> {
     if url.starts_with("https://") || url.starts_with("http://") { .Some(url) } else { .None }
 }
 
-/// For the rules, a feed's address, author and tags stand in for what an entry does not name itself.
-/// That is how Miniflux has it.
-priv fn finish_article(draft: Draft, feed: Draft) -> Article {
+/// A feed's address, author and tags stand in for what an entry does not name itself. That is how
+/// Miniflux has it.
+priv fn finish_entry(draft: Draft, feed: Draft) -> Entry {
     let content = if draft.content.trim().is_empty() { draft.summary.clone() } else { draft.content.clone() }
     let title = if draft.title.is_empty() { excerpt(content) } else { draft.title.clone() }
-    let link = if draft.link is .Some(_) { draft.link.clone() } else { draft.guid.clone() }
-    Article {
-        entry: Entry {
-            title: if title.is_empty() { "Untitled" } else { title },
-            link: link.clone(),
-            published: if draft.published is .Some(_) { draft.published } else { draft.updated },
-        },
-        address: link ?? feed.link.clone() ?? "",
+    if title.is_empty() { title = "Untitled" }
+    let link = if draft.link is .Some(_) { draft.link.clone() } else { draft.permalink.clone() }
+    Entry {
+        guid: if draft.guid.is_empty() { link.clone() ?? title.clone() } else { draft.guid.clone() },
+        title,
+        link: if link is .Some(_) { link } else { feed.link.clone() },
+        published: if draft.published is .Some(_) { draft.published } else { draft.updated },
         author: if draft.author.is_empty() { feed.author.clone() } else { draft.author.clone() },
         tags: if draft.tags.is_empty() { feed.tags.clone() } else { draft.tags.clone() },
         content,
         comments: draft.comments.clone(),
     }
+}
+
+/// Some feeds give several entries the same guid, or none at all, so that their titles have to tell
+/// them apart. Those with the same title as well are one entry.
+priv fn tell_apart(entries: Vec<Entry>) -> Vec<Entry> {
+    let uses = Map.new<str, u64>()
+    for entry in entries { uses.insert(entry.guid.clone(), (uses.lookup(entry.guid) ?? 0) + 1) }
+    let seen = Set.new<str>()
+    let apart: Vec<Entry> = []
+    for entry in entries {
+        let guid = if (uses.lookup(entry.guid) ?? 0) > 1 { "${entry.guid} ${entry.title}" } else { entry.guid.clone() }
+        if seen.insert(guid.clone()) { apart.push(Entry { guid, ..entry.clone() }) }
+    }
+    apart
 }
 
 /// The first words of a post's HTML, for posts without a title. Dropping the tags this way is only

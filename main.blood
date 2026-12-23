@@ -1,35 +1,22 @@
 namespace rssferatu
 
-/// Serves whatever `page` holds.
-priv layer ReaderApp(page: std.sync.Shared<std.sync.Mutex<http.SafeHtml>>): http.App {
-    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
-        b.add(http.Method.Get, "/", 0u32)?
-    }
-
-    fn handle(mut req: http.Request) -> http.Response {
-        if http.unmatched_response(req) is .Some(refusal) { return refusal }
-        http.Response.html(200u16, std.sync.Shared.with_mutex(page) { mut shown => shown.clone() })
-            .with_header("Content-Security-Policy", PAGE_POLICY)
-            .with_header("Referrer-Policy", "no-referrer")
-    }
-}
-
-pub fn main() -> u8 needs { std.sys.Host, std.sys.ProcSys } fails { std.sys.IoError, http.RouteConflict } {
+pub fn main() -> u8 needs { std.sys.Host, std.sys.ProcSys } fails { std.sys.IoError, std.os.Errno, http.RouteConflict } {
     cli.run_as<Options>("rssferatu", build_info()) { options =>
         log_line(build_info())
         let .Some(config) = Config.open() else { return 1 }
         let port = config.port()
+        let store = path_beside_program(STORE_FILE) ?? STORE_FILE
+        let state = std.sync.Shared.new_mutex(first_state(store, config.passphrase())?)
+        defer std.sync.Shared.release_mutex(move state)
         let plan = update_plan(VERSION, options, move config)
-        let page = std.sync.Shared.new_mutex(front_page(News { notices: ["Reading your feeds. Reload this page in a few seconds."] }))
-        defer std.sync.Shared.release_mutex(move page)
-        let updated = provide { std.tasks.PoolTasks, ReaderApp(page) } { serve(plan, reading_plan(), page, port)? }
+        let updated = provide { std.tasks.PoolTasks, ReaderApp(state) } { serve(plan, reading_plan(), state, port)? }
         if updated && plan is .Some(plan) { restart(plan.path) } else { 0 }
     }
 }
 
 /// Serves until SIGINT or SIGTERM arrives or `plan` has installed an update, then lets the requests
 /// in flight finish. Answers whether to start the installed program.
-priv fn serve(plan: Option<UpdatePlan>, reading: ReadingPlan, page: std.sync.Shared<std.sync.Mutex<http.SafeHtml>>, port: u16) -> bool
+priv fn serve(plan: Option<UpdatePlan>, reading: ReadingPlan, state: std.sync.Shared<std.sync.Mutex<State>>, port: u16) -> bool
     needs { http.App, std.sys.Host, std.tasks.Tasks } fails { std.sys.IoError, http.RouteConflict } {
     // Opened before the first fork, so that every other thread leaves these signals to the server.
     let signals = std.sys.Signals.open([.Int, .Term])?
@@ -44,7 +31,7 @@ priv fn serve(plan: Option<UpdatePlan>, reading: ReadingPlan, page: std.sync.Sha
             defer std.tasks.Task.cancel(move monitor)
             let reader = fork {
                 // The list may name plain http addresses. Updates keep to https.
-                provide { http.ClientFetch(http.ClientFetchConfig { allow_http: true }) } { keep_reading(reading, page) }
+                provide { http.ClientFetch(http.ClientFetchConfig { allow_http: true }) } { keep_reading(reading, state) }
             }
             defer std.tasks.Task.cancel(move reader)
             http.serve_on_signals(listener, signals, http.ServeOptions { tick_ms: .Some(1000) }) { _ =>

@@ -47,6 +47,24 @@ test "rewrites the start of an address, by the closest match" {
     assert parse_settings("t", "port = 1")?.rewrites.is_empty()
 }
 
+test "reads the passphrase, and does not mind how its words are spaced" {
+    provide { std.sys.MemFs } {
+        for (text, expected) in [
+            ("", Option<str>.None),
+            ("passphrase = \" open  the crypt \"", .Some("open the crypt")),
+            ("passphrase = \"ăîșțâ\"", .None),
+            ("passphrase = \"ăîșțâ!\"", .Some("ăîșțâ!")),
+        ] {
+            std.sys.Fs.write("/rssferatu.toml", std.bytes.of_str(text))?
+            let found = try { Config.at(.Some("/rssferatu.toml"))?.passphrase() } catch { SettingsError { reason } => {
+                assert reason == "/rssferatu.toml: passphrase must be a text of at least 6 characters"
+                .None
+            } }
+            assert found == expected
+        }
+    }
+}
+
 test "rejects invalid settings" {
     provide { std.sys.MemFs } {
         for text in [
@@ -55,6 +73,8 @@ test "rejects invalid settings" {
             "port = 65536",
             "port = \"8080\"",
             "self_update = \"false\"",
+            "passphrase = \"\"",
+            "passphrase = 123456",
             "unknown = 1",
             "rewrite = \"https://a/\"",
             "[rewrite]\na.example = \"https://b/\"",

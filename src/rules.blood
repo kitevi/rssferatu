@@ -110,25 +110,25 @@ priv fn age_seconds(text: str) -> Option<i64> {
     if rest.is_empty() { .Some(seconds.to_i64()) } else { .None }
 }
 
-/// Whether the rules leave `article` out.
-priv fn drops(filter: Filter, article: Article, now: i64) -> bool {
-    let blocked = filter.block.any { rule => matches(rule, article, now) }
-    blocked || !filter.keep.is_empty() && !filter.keep.any { rule => matches(rule, article, now) }
+/// Whether the rules leave `entry` out.
+priv fn drops(filter: Filter, entry: Entry, now: i64) -> bool {
+    let blocked = filter.block.any { rule => matches(rule, entry, now) }
+    blocked || !filter.keep.is_empty() && !filter.keep.any { rule => matches(rule, entry, now) }
 }
 
 /// An entry without a date counts as new.
-priv fn matches(rule: Rule, article: Article, now: i64) -> bool {
+priv fn matches(rule: Rule, entry: Entry, now: i64) -> bool {
     match rule {
         .Text { parts, pattern } => parts.any { part => match part {
-            .Title => regex.is_match(pattern, article.entry.title),
-            .Address => regex.is_match(pattern, article.address),
-            .Comments => regex.is_match(pattern, article.comments),
-            .Content => regex.is_match(pattern, article.content),
-            .Author => regex.is_match(pattern, article.author),
-            .Tag => article.tags.any { tag => regex.is_match(pattern, tag) },
+            .Title => regex.is_match(pattern, entry.title),
+            .Address => regex.is_match(pattern, entry.link.clone() ?? ""),
+            .Comments => regex.is_match(pattern, entry.comments),
+            .Content => regex.is_match(pattern, entry.content),
+            .Author => regex.is_match(pattern, entry.author),
+            .Tag => entry.tags.any { tag => regex.is_match(pattern, tag) },
         } },
         .Date { after, before } => {
-            let at = if article.entry.published is .Some(date) { unix_seconds(date) } else { now }
+            let at = if entry.published is .Some(date) { unix_seconds(date) } else { now }
             after < at && at < before
         },
     }

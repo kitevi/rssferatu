@@ -1,0 +1,199 @@
+namespace rssferatu
+
+priv const PASSPHRASE: str = "open the crypt tonight"
+priv const TYPED: str = "passphrase=open+the+crypt+tonight"
+
+/// A state whose store has the entries "a" and "b", with the ids 1 and 2.
+priv fn state_with(gate: Gate) -> State needs { std.sys.Fs } fails { bsqlite.Error } {
+    let feeds: Vec<Feed> = [feed_of("blog", [entry_of("b", 2), entry_of("a", 1)])]
+    keep(STORE, mut feeds, true, 0)?
+    State { store: STORE, news: News {}, gate: Gate { passphrase: gate.passphrase.clone(), secret: gate.secret.clone() } }
+}
+
+priv fn locked() -> Gate { Gate { passphrase: .Some(PASSPHRASE), secret: "random" } }
+
+priv fn text_of(reply: http.Response) -> str { std.text.from_utf8_lossy(reply.body.as_bytes()) }
+
+/// The header with which a browser sends back the cookie in `reply`.
+priv fn cookie_from(reply: http.Response) -> str { "Cookie: other=1; ${(reply.header("Set-Cookie") ?? "").split(";")[0]}" }
+
+priv fn send(headers: str, body: str) -> http.Response needs { http.App } { http.call(.Post, "/bookmarks", headers, body) }
+
+test "without a passphrase, there is only news" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Capture } {
+        let state = std.sync.Shared.new_mutex(state_with(Gate {})?)
+        defer std.sync.Shared.release_mutex(move state)
+        provide { ReaderApp(state) } {
+            let news = http.call(.Get, "/")
+            assert news.status == 200 && news.content_type == "text/html; charset=utf-8"
+            assert news.header("Content-Security-Policy") == .Some(PAGE_POLICY)
+            let page = text_of(news)
+            // Without an address of its own, an entry leads to its feed's site.
+            assert page.contains("<main>\n<ul role=\"list\">\n<li id=\"e2\"><a href=\"https://blog/\"")
+            assert !page.contains("<nav") && !page.contains("<form") && !page.contains("<button")
+            for (method, path, status) in [(http.Method.Get, "/favicon.ico", 404u16), (.Post, "/", 405), (.Get, "/bookmarks", 404), (.Post, "/bookmarks", 404)] {
+                assert http.call(method, path).status == status
+            }
+        }
+    }
+}
+
+test "asks for the passphrase once, and then does what it was needed for" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Capture } {
+        let state = std.sync.Shared.new_mutex(state_with(locked())?)
+        defer std.sync.Shared.release_mutex(move state)
+        provide { ReaderApp(state) } {
+            set_bookmark(STORE, 1, true, -1)?
+            // Nobody learns what is bookmarked without it.
+            assert !text_of(http.call(.Get, "/")).contains("★")
+            assert http.call(.Get, "/bookmarks").status == 403
+
+            let asked = send("", "shelf=news&before=259200.9&add=2")
+            assert asked.status == 403
+            for part in ["name=\"shelf\" value=\"news\"", "name=\"before\" value=\"259200.9\"", "name=\"add\" value=\"2\"", "data-length=\"22\""] { assert text_of(asked).contains(part) }
+            assert !text_of(asked).contains(PASSPHRASE)
+            let wrong = send("", "shelf=news&before=259200.9&add=2&passphrase=let+me+in")
+            assert wrong.status == 403 && text_of(wrong).contains("That is not the passphrase.")
+            assert stars()? == "a ★"
+
+            let right = send("", "shelf=news&before=259200.9&add=2&$TYPED")
+            assert right.status == 303
+            assert right.header("Location") == .Some("./?before=259200.9#e2")
+            assert stars()? == "b ★, a ★"
+
+            let cookie = cookie_from(right)
+            assert text_of(http.call(.Get, "/", cookie)).contains("★")
+            assert text_of(http.call(.Get, "/bookmarks", cookie)).contains("<li id=\"e2\">")
+            let removed = send(cookie, "shelf=bookmarks&remove=2")
+            assert removed.status == 303
+            assert removed.header("Location") == .Some("bookmarks#e2")
+            assert stars()? == "b ☆, a ★"
+            // Just opening the bookmarks needs it too.
+            let opened = send("", "shelf=bookmarks&$TYPED")
+            assert opened.status == 303
+            assert opened.header("Location") == .Some("bookmarks")
+        }
+    }
+}
+
+test "remembers a browser across restarts, until the passphrase changes" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Capture } {
+        for https in [false, true] {
+            let cookie = "Cookie: ${remember(locked(), https).split(";")[0]}"
+            for (gate, status) in [
+                (locked(), 200u16),
+                (Gate { passphrase: .Some("another passphrase"), ..locked() }, 403),
+                (Gate { secret: "another", ..locked() }, 403),
+            ] {
+                let state = std.sync.Shared.new_mutex(state_with(gate)?)
+                defer std.sync.Shared.release_mutex(move state)
+                provide { ReaderApp(state) } {
+                    let visit = http.call(.Get, "/bookmarks", cookie)
+                    assert visit.status == status
+                    // Every visit begins a new period, on the same terms.
+                    let again = visit.header("Set-Cookie") ?? ""
+                    assert again.contains("; Max-Age=34560000; SameSite=Lax; HttpOnly") == (status == 200)
+                    assert again.ends_with("; Secure") == (https && status == 200)
+                    assert http.call(.Get, "/bookmarks", "Cookie: rssferatu=http.forged").status == 403
+                }
+            }
+        }
+    }
+}
+
+test "allows ten wrong tries an hour" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Capture } {
+        let state = std.sync.Shared.new_mutex(state_with(locked())?)
+        defer std.sync.Shared.release_mutex(move state)
+        provide { ReaderApp(state) } {
+            let known = cookie_from(send("", TYPED))
+            for _ in 0..9 { assert send("", "passphrase=guess").status == 403 }
+            // The right one starts the count again.
+            assert send("", TYPED).status == 303
+            for _ in 0..10 {
+                assert send("", "passphrase=guess").status == 403
+                std.sys.Clock.Test.advance(std.time.seconds(60))
+            }
+            // Now even that is refused, but not a browser that has given it before.
+            assert send("", TYPED).status == 429
+            assert send(known, "add=1").status == 303
+            // The hour begins with the first wrong try.
+            std.sys.Clock.Test.advance(std.time.seconds(2_999))
+            assert text_of(send("", TYPED)).contains("The next one is possible in 1 min.")
+            std.sys.Clock.Test.advance(std.time.seconds(1))
+            assert send("", TYPED).status == 303
+            let logged = std.sys.Stdio.Capture.stderr_text()?
+            assert logged.contains("bookmarks: wrong passphrase, 10 of 10 tries this hour") && !logged.contains("guess")
+        }
+    }
+}
+
+test "takes no orders from other sites" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Capture } {
+        let state = std.sync.Shared.new_mutex(state_with(locked())?)
+        defer std.sync.Shared.release_mutex(move state)
+        provide { ReaderApp(state) } {
+            let known = "Cookie: ${remember(locked(), false).split(";")[0]}"
+            for (headers, status) in [
+                ("Accept: */*", 303u16),
+                ("Sec-Fetch-Site: none", 303),
+                ("Sec-Fetch-Site: same-origin\r\nOrigin: http://changed.by.proxy", 303),
+                ("Sec-Fetch-Site: cross-site", 403),
+                // Another program on this machine.
+                ("Sec-Fetch-Site: same-site", 403),
+                ("Host: localhost:8080\r\nOrigin: http://localhost:3000", 403),
+                ("Host: localhost:8080\r\nOrigin: http://localhost:8080", 303),
+                ("Host: news.example\r\nOrigin: https://news.example", 303),
+                ("Host: news.example\r\nOrigin: null", 403),
+            ] {
+                let reply = send("$known\r\n$headers", "add=1")
+                assert reply.status == status
+                assert (reply.header("Set-Cookie") ?? "").ends_with("; Secure") == headers.contains("https://")
+                if status == 403 { for _ in 0..10 { assert send(headers, "passphrase=guess").status == 403 } }
+            }
+            // Nor have they used up the tries.
+            assert send("", TYPED).status == 303
+        }
+    }
+}
+
+test "allows the one script there is, and only on its page" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Capture } {
+        let state = std.sync.Shared.new_mutex(state_with(locked())?)
+        defer std.sync.Shared.release_mutex(move state)
+        provide { ReaderApp(state) } {
+            let asked = http.call(.Get, "/bookmarks")
+            let script = text_of(asked).split("<script>")[1].split("</script>")[0].clone()
+            let hash = std.enc.base64_str(std.crypto.sha256(std.bytes.of_str(script)), .Standard)
+            assert asked.header("Content-Security-Policy") == .Some("$PAGE_POLICY; script-src 'sha256-$hash'")
+            let news = http.call(.Get, "/")
+            assert news.header("Content-Security-Policy") == .Some(PAGE_POLICY) && !text_of(news).contains("<script")
+        }
+    }
+}
+
+test "says so when the store is unusable" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Capture } {
+        let state = std.sync.Shared.new_mutex(state_with(locked())?)
+        defer std.sync.Shared.release_mutex(move state)
+        provide { ReaderApp(state) } {
+            std.sys.Fs.write(STORE, std.bytes.of_str(std.text.repeat("not a database ", 100)))?
+            for reply in [http.call(.Get, "/"), send("", "add=1&$TYPED")] {
+                assert reply.status == 500
+                assert text_of(reply) == "Cannot use rssferatu.sqlite: not a SQLite 3 database.\n"
+            }
+        }
+    }
+}
+
+test "starts with what is stored, and without bookmarks if they cannot be stored" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Capture, std.sys.Random.Live } {
+        let state = first_state(STORE, .Some(PASSPHRASE))?
+        assert state.gate.passphrase == .Some(PASSPHRASE) && state.gate.secret.len() == 64
+        assert state.news.notices == ["Reading your feeds. Reload this page in a few seconds."]
+        assert first_state(STORE, .Some(PASSPHRASE))?.gate.secret == state.gate.secret
+        std.sys.Fs.write(STORE, std.bytes.of_str(std.text.repeat("not a database ", 100)))?
+        assert first_state(STORE, .Some(PASSPHRASE))?.gate.passphrase is .None
+        assert std.sys.Stdio.Capture.stderr_text()?.contains("bookmarks: off, because of rssferatu.sqlite: not a SQLite 3 database")
+    }
+}

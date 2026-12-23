@@ -4,12 +4,15 @@ priv const SETTINGS_FILE: str = "rssferatu.toml"
 priv const MAX_SETTINGS_BYTES: u64 = 65_536
 priv const DEFAULT_PORT: u16 = 8080
 priv const DEFAULT_SELF_UPDATE: bool = true
+priv const MIN_PASSPHRASE_CHARS: u64 = 6
 
 /// The values read from `rssferatu.toml`. A missing file means the defaults.
 @derive(Eq, Show)
 priv struct Settings {
     port: u16,
     self_update: bool,
+    /// What a browser has to know to get to the bookmarks. Without one, there are none.
+    passphrase: Option<str> = .None,
     /// The longest `from` first, so that the closest match wins.
     rewrites: Vec<Rewrite> = [],
 }
@@ -27,7 +30,7 @@ priv fn default_settings() -> Settings {
 }
 
 /// The settings seam: where `rssferatu.toml` lives, how it is read, validated and re-read.
-/// Callers ask for the startup port once and whether self-updates are on before each check.
+/// Callers ask for the port and the passphrase once, and whether self-updates are on before each check.
 pub struct Config {
     priv path: Option<str>,
     priv startup: Settings,
@@ -77,6 +80,7 @@ priv fn parse_settings(path: str, text: str) -> Settings fails { SettingsError }
     }
     let port: u16 = DEFAULT_PORT
     let self_update: bool = DEFAULT_SELF_UPDATE
+    let passphrase: Option<str> = .None
     let rewrites: Vec<Rewrite> = []
     for entry in move entries {
         let toml.Entry { key, value } = move entry
@@ -95,13 +99,19 @@ priv fn parse_settings(path: str, text: str) -> Settings fails { SettingsError }
                 toml.Value.Bool { v } => { self_update = v },
                 _ => fail SettingsError { reason: "$path: self_update must be true or false" },
             }
+        } else if key == "passphrase" {
+            let phrase = one_line(match move value { toml.Value.Str { v } => v, _ => "" })
+            if phrase.char_count() < MIN_PASSPHRASE_CHARS {
+                fail SettingsError { reason: "$path: passphrase must be a text of at least $MIN_PASSPHRASE_CHARS characters" }
+            }
+            passphrase = .Some(phrase)
         } else if key == "rewrite" {
             rewrites = read_rewrites(path, move value)?
         } else {
             fail SettingsError { reason: "$path: unknown setting $key" }
         }
     }
-    Settings { port, self_update, rewrites }
+    Settings { port, self_update, passphrase, rewrites }
 }
 
 priv fn read_rewrites(path: str, move value: toml.Value) -> Vec<Rewrite> fails { SettingsError } {
@@ -116,7 +126,7 @@ priv fn read_rewrites(path: str, move value: toml.Value) -> Vec<Rewrite> fails {
         if web_address(key) is .Some(from) && web_address(text) is .Some(to) {
             rewrites.push(Rewrite { from, to })
         } else {
-            fail SettingsError { reason: "$path: rewrite \"$key\": it and its replacement must be addresses that start with https:// or http://" }
+            fail SettingsError { reason: "$path: rewrite \"$key\": it and its replacement must be addresses that start with https:// or http://. Other settings go above [rewrite]" }
         }
     }
     rewrites.sort_by_key(|r| -r.from.len().to_i64())
@@ -162,6 +172,9 @@ pub fn Config.open() -> Option<Config>
 
 /// The port read once at startup.
 pub fn Config.port(c: Config) -> u16 { c.startup.port }
+
+/// The passphrase read once at startup.
+pub fn Config.passphrase(c: Config) -> Option<str> { c.startup.passphrase.clone() }
 
 /// Whether self-updates were on at startup.
 pub fn Config.initial_self_update(c: Config) -> bool { c.startup.self_update }

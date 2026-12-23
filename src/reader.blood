@@ -5,12 +5,12 @@ priv const FETCH_TIMEOUT_MS: u64 = 30_000
 priv const FETCHES_AT_ONCE: u64 = 6
 priv const YOUTUBE: str = "https://www.youtube.com/"
 
-/// A feed and what its server last said. When a fetch fails, `problem` says why and the entries of
-/// the last good one stay.
+/// A feed and what its server last said. When a fetch fails, `problem` says why.
 @derive(Eq, Show)
 priv struct Feed {
     source: Source,
-    entries: Vec<Entry> = [],
+    /// What the last good fetch brought, until it is stored.
+    fresh: Option<Vec<Entry>> = .None,
     /// The channel behind a YouTube feed.
     channel: Option<str> = .None,
     problem: Option<str> = .None,
@@ -20,7 +20,7 @@ priv struct Feed {
     modified: Option<str> = .None,
 }
 
-/// Everything the page shows. It lives in memory only: a restart fetches every feed again.
+/// How reading goes. It lives in memory only: a restart fetches every feed again.
 @derive(Eq, Show)
 priv struct News {
     feeds: Vec<Feed> = [],
@@ -28,12 +28,11 @@ priv struct News {
     notices: Vec<str> = [],
 }
 
-/// Where the feed list, the settings and the first-seen dates are, how often to read the first two,
-/// and how often to ask each feed for news.
+/// Where the feed list and the settings are, how often to read them, and how often to ask each feed
+/// for news.
 priv struct ReadingPlan {
     list: Option<str>,
     settings: Option<str>,
-    dates: Option<str>,
     list_every: std.time.Duration,
     feeds_every: std.time.Duration,
 }
@@ -43,49 +42,48 @@ priv fn reading_plan() -> ReadingPlan needs { std.sys.Process } {
     ReadingPlan {
         list: path_beside_program(OPML_FILE),
         settings: path_beside_program(SETTINGS_FILE),
-        dates: path_beside_program(DATES_FILE),
         list_every: std.time.seconds(600),
         feeds_every: std.time.seconds(3_600),
     }
 }
 
-/// Keeps `page` up to date until the surrounding scope is cancelled.
-priv fn keep_reading(plan: ReadingPlan, page: std.sync.Shared<std.sync.Mutex<http.SafeHtml>>)
+/// Keeps `state` up to date until the surrounding scope is cancelled.
+priv fn keep_reading(plan: ReadingPlan, state: std.sync.Shared<std.sync.Mutex<State>>)
     needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } {
-    let news = News {}
     loop {
-        read_round(mut news, plan)
+        read_round(plan, state)
         if std.tasks.scope_cancelled() { return }
-        let fresh = front_page(news)
-        std.sync.Shared.with_mutex(page) { mut shown => shown = fresh.clone() }
         try { std.tasks.sleep(plan.list_every)? } catch { std.tasks.Cancelled {} => return }
     }
 }
 
-/// Reads the list and its rewrites again, asks every feed that is due, and dates the entries that
-/// need it. When one of the two files is unusable, the last good list stays in place.
-priv fn read_round(mut news: News, plan: ReadingPlan)
+/// Reads the list and its rewrites again, asks every feed that is due, and stores what they send. When
+/// one of the two files is unusable, the last good list stays in place.
+priv fn read_round(plan: ReadingPlan, state: std.sync.Shared<std.sync.Mutex<State>>)
     needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } {
-    let notices: Vec<str> = []
+    let news = std.sync.Shared.with_mutex(state) { mut shared => shared.news.clone() }
+    let listed = false
+    news.notices = []
     try {
         let rewrites = load_settings(plan.settings)?.rewrites
         let sources = load_sources(plan.list)?
-        for i in 0..sources.len() { sources[i].rewritten = rewrite(sources[i].url, rewrites) }
-        if sources.is_empty() { notices.push("$OPML_FILE lists no feeds.") }
+        for source in mut sources { source.rewritten = rewrite(source.url, rewrites) }
+        if sources.is_empty() { news.notices.push("$OPML_FILE lists no feeds.") }
         news.feeds = follow(sources, news.feeds)
+        listed = true
     } catch {
-        OpmlError { reason } | SettingsError { reason } => notices.push("$reason. It is read again every 10 minutes."),
+        OpmlError { reason } | SettingsError { reason } => news.notices.push("$reason. It is read again every 10 minutes."),
     }
     let now = std.sys.Clock.wall()
     ask_due(mut news.feeds, now, plan.feeds_every)
     if std.tasks.scope_cancelled() { return }
-    if plan.dates is .Some(path) {
-        try { date_by_first_sight(mut news.feeds, path, now)? } catch {
-            err => notices.push("Cannot use $DATES_FILE: ${bsqlite.error_text(err)}."),
+    std.sync.Shared.with_mutex(state) { mut shared =>
+        try { keep(shared.store, mut news.feeds, listed, unix_seconds(now))? } catch {
+            err => news.notices.push("Cannot use $STORE_FILE: ${bsqlite.error_text(err)}."),
         }
+        shared.news = news.clone()
     }
-    for notice in notices { log_line("feeds: $notice") }
-    news.notices = move notices
+    for notice in news.notices { log_line("feeds: $notice") }
 }
 
 /// Asks the feeds that have not answered for `every`, a few at a time.
@@ -119,9 +117,8 @@ priv fn load_sources(path: Option<str>) -> Vec<Source> needs { std.sys.Fs } fail
     }
 }
 
-/// The feeds of `sources`, each with what is already known about its address. A feed starts afresh when
-/// its rules change, because they are applied to its entries when it is read, or when it is to be
-/// fetched from elsewhere.
+/// The feeds of `sources`, each with what is already known about its address. A feed starts afresh, and
+/// so is asked at once, when its rules change or when it is to be fetched from elsewhere.
 priv fn follow(sources: Vec<Source>, known: Vec<Feed>) -> Vec<Feed> {
     let feeds: Vec<Feed> = []
     for source in sources {
@@ -142,9 +139,9 @@ priv fn is_due(feed: Feed, now: std.time.Timestamp, every: std.time.Duration) ->
     }
 }
 
-/// `feed` after asking its server for news.
+/// `feed` after asking its server for news. With a broken rule there is no point in asking.
 priv fn ask(feed: Feed, now: std.time.Timestamp) -> Feed needs { http.Client } {
-    let filter = try { read_rules(feed.source.rules, unix_seconds(now))? } catch {
+    try { let _ = read_rules(feed.source.rules, unix_seconds(now))? } catch {
         RuleError { reason } => return Feed { problem: .Some(reason), ..feed.clone() },
     }
     let request = try { request_for(feed)? } catch {
@@ -165,7 +162,7 @@ priv fn ask(feed: Feed, now: std.time.Timestamp) -> Feed needs { http.Client } {
         let document = parse_feed(reply.body)?
         Feed {
             source: feed.source.clone(),
-            entries: [Entry { dropped: drops(filter, article, unix_seconds(now)), ..article.entry.clone() } for article in document.articles],
+            fresh: .Some(document.entries.clone()),
             channel: if feed.source.url.starts_with(YOUTUBE) && !document.author.is_empty() { .Some(document.author) } else { .None },
             problem: .None,
             answered: .Some(now),

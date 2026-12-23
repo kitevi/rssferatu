@@ -1,0 +1,241 @@
+namespace rssferatu
+
+priv const STORE: str = "/rssferatu.sqlite"
+priv const DAY: i64 = 86_400
+
+/// An entry from `day`, or without a date when that is 0.
+priv fn entry_of(title: str, day: i64) -> Entry {
+    let published: Option<std.time.Timestamp> = if day == 0 { .None } else { .Some(std.time.Timestamp { ns: day * DAY * 1_000_000_000 }) }
+    Entry { guid: title.clone(), title: title.clone(), link: .None, published }
+}
+
+/// A feed that has just sent `entries`.
+priv fn feed_of(title: str, entries: Vec<Entry>) -> Feed {
+    Feed { source: Source { title: title.clone(), url: "https://$title/feed", site: .Some("https://$title/") }, fresh: .Some(entries.clone()) }
+}
+
+/// A feed that has not been asked again.
+priv fn quiet(title: str) -> Feed { Feed { fresh: .None, ..feed_of(title, []) } }
+
+/// What the news shows after a round on `day` with `feeds`: every title with its day.
+priv fn on_day(day: i64, feeds: Vec<Feed>) -> str needs { std.sys.Fs } fails { bsqlite.Error } {
+    let round = feeds.clone()
+    keep(STORE, mut round, true, day * DAY)?
+    on_shelf(.News)?
+}
+
+priv fn on_shelf(shelf: Shelf) -> str needs { std.sys.Fs } fails { bsqlite.Error } {
+    std.text.join(["${row.title} ${unix_seconds(row.date) / DAY}" for row in list(STORE, Page { shelf })?.rows], ", ")
+}
+
+/// The same for a single feed whose entries have no dates.
+priv fn undated_on_day(day: i64, titles: Vec<str>) -> str needs { std.sys.Fs } fails { bsqlite.Error } {
+    on_day(day, [feed_of("manga", [entry_of(title, 0) for title in titles])])?
+}
+
+test "dates an undated entry by when it turned up, and hides what was there before" {
+    provide { std.sys.MemFs } {
+        assert undated_on_day(1, ["a"])? == ""
+        assert undated_on_day(2, ["b", "a"])? == "b 2"
+        assert undated_on_day(3, ["c", "b", "a"])? == "c 3, b 2"
+        assert undated_on_day(9, ["c", "b", "a"])? == "c 3, b 2"
+    }
+}
+
+test "goes by the date that a feed gives, as long as it gives one" {
+    provide { std.sys.MemFs } {
+        assert on_day(9, [feed_of("blog", [entry_of("b", 0), entry_of("a", 3)])])? == "a 3"
+        assert on_day(9, [feed_of("blog", [entry_of("b", 5), entry_of("a", 4)])])? == "b 5, a 4"
+        assert on_day(9, [feed_of("blog", [entry_of("b", 0), entry_of("a", 0)])])? == "b 5, a 4"
+    }
+}
+
+test "keeps an entry for 90 days after it has left its feed" {
+    provide { std.sys.MemFs } {
+        assert undated_on_day(1, ["a"])? == ""
+        assert undated_on_day(2, ["c", "b", "a"])? == "c 2, b 2"
+        // However long it stays, it does not become new again.
+        assert undated_on_day(200, ["c", "b", "a"])? == "c 2, b 2"
+        assert undated_on_day(201, ["b", "a"])? == "c 2, b 2"
+        assert undated_on_day(291, ["b", "a"])? == "c 2, b 2"
+        // Nor when it was away for less than that.
+        assert undated_on_day(291, ["c", "b", "a"])? == "c 2, b 2"
+        assert undated_on_day(292, ["b", "a"])? == "c 2, b 2"
+        assert undated_on_day(382, ["b", "a"])? == "c 2, b 2"
+        assert undated_on_day(383, ["b", "a"])? == "b 2"
+        assert undated_on_day(384, ["c", "b", "a"])? == "c 384, b 2"
+        // A feed that does not load has not lost its entries.
+        let down = Feed { problem: .Some("HTTP 503 Service Unavailable"), ..quiet("manga") }
+        assert on_day(900, [down])? == "c 384, b 2"
+    }
+}
+
+test "recognizes an entry whose guid has changed" {
+    provide { std.sys.MemFs } {
+        let entry = entry_of("a", 3)
+        let renamed = Entry { guid: "new", ..entry.clone() }
+        assert on_day(5, [feed_of("blog", [entry.clone()])])? == "a 3"
+        assert on_day(6, [feed_of("blog", [renamed.clone()])])? == "a 3"
+        assert on_day(6, [feed_of("blog", [Entry { title: "b", ..renamed.clone() }])])? == "b 3"
+        assert on_day(6, [feed_of("blog", [renamed.clone()])])? == "a 3"
+        // Two at once are two, and so are two from different days.
+        assert on_day(7, [feed_of("blog", [entry, renamed])])? == "a 3, a 3"
+        assert on_day(8, [feed_of("blog", [Entry { guid: "newer", ..entry_of("a", 4) }])])? == "a 4, a 3, a 3"
+
+        // Without a date, the link has to be the same.
+        let undated = entry_of("b", 0)
+        assert undated_on_day(1, ["x"])? == ""
+        assert undated_on_day(4, ["b"])? == "b 4"
+        assert on_day(5, [feed_of("manga", [Entry { guid: "2", ..undated.clone() }])])? == "b 4"
+        assert on_day(6, [feed_of("manga", [Entry { guid: "3", link: .Some("https://b/"), ..undated }])])? == "b 6, b 4"
+    }
+}
+
+test "applies the rules to everything stored, whichever way they change" {
+    provide { std.sys.MemFs } {
+        let song = Entry { content: "<p>La la la", ..entry_of("Song", 3) }
+        assert on_day(6, [feed_of("tube", [song, entry_of("Talk", 4)])])? == "Talk 4, Song 3"
+        assert on_day(6, [feed_of("tube", [])])? == "Talk 4, Song 3"
+        for (day, block, kept) in [
+            (6i64, "EntryTitle=Talk", "Song 3"),
+            (6, "EntryContent=la", "Talk 4"),
+            (6, "EntryDate=max-age:2d", "Talk 4"),
+            (7, "EntryDate=max-age:2d", ""),
+            (7, "EntryTitle=(", ""),
+            (7, "", "Talk 4, Song 3"),
+        ] {
+            let feed = quiet("tube")
+            feed.source.rules = Rules { block: block.clone() }
+            assert on_day(day, [feed])? == kept
+        }
+    }
+}
+
+test "shows the feeds of the list, also when one comes back" {
+    provide { std.sys.MemFs } {
+        assert on_day(5, [feed_of("x", [entry_of("a", 3)]), feed_of("y", [entry_of("b", 4)])])? == "b 4, a 3"
+        // A list that cannot be read says nothing.
+        let none: Vec<Feed> = []
+        keep(STORE, mut none, false, 5 * DAY)?
+        assert on_shelf(.News)? == "b 4, a 3"
+        assert on_day(6, [quiet("x")])? == "a 3"
+        assert on_day(7, [quiet("x"), quiet("y")])? == "b 4, a 3"
+        assert on_day(8, [quiet("x")])? == "a 3"
+        assert on_day(200, [quiet("x"), quiet("y")])? == "a 3"
+    }
+}
+
+test "calls a feed by its current name, and YouTube's Videos playlists by their channel" {
+    provide { std.sys.MemFs } {
+        let videos = feed_of("Videos", [entry_of("Clip", 3)])
+        for (feed, name) in [
+            (Feed { problem: .Some("HTTP 500"), ..videos.clone() }, "Videos"),
+            (Feed { channel: .Some("Good Work"), ..videos.clone() }, "Good Work"),
+            // After a restart, the channel is only known once the feed has loaded.
+            (Feed { problem: .Some("HTTP 500"), ..quiet("Videos") }, "Good Work"),
+            (Feed { source: Source { title: "Sketches", ..videos.source.clone() }, channel: .Some("Good Work"), ..videos }, "Sketches"),
+        ] {
+            assert on_day(5, [feed.clone()])? == "Clip 3"
+            assert list(STORE, Page { shelf: .News })?.rows[0].source == name
+        }
+    }
+}
+
+test "keeps bookmarks whatever becomes of their entries, the newest first" {
+    provide { std.sys.MemFs } {
+        assert on_day(5, [feed_of("blog", [entry_of("c", 3), entry_of("b", 2), entry_of("a", 1)])])? == "c 3, b 2, a 1"
+        for (id, second) in [(2i64, 1i64), (3, 2), (1, 3), (2, 4)] { set_bookmark(STORE, id, true, 5 * DAY + second)? }
+        assert on_shelf(.Bookmarks)? == "a 1, c 3, b 2"
+        // Even when the list no longer has the feed.
+        for day in [6i64, 500] {
+            assert on_day(day, [])? == ""
+            assert on_shelf(.Bookmarks)? == "a 1, c 3, b 2"
+        }
+    }
+}
+
+test "gets back exactly what it has stored, so that only changes are written" {
+    provide { std.sys.MemFs } {
+        for entry in [
+            Entry { link: .Some("https://a/"), author: "Ann", tags: ["one", "two words"], comments: "https://a/talk", content: "<p>One\ntwo", ..entry_of("a", 3) },
+            Entry { link: .Some("https://b/"), author: "Ben", tags: ["one"], comments: "https://b/talk", content: "Three", ..entry_of("b", 4) },
+            Entry { link: .Some("https://blog/"), ..entry_of("c", 5) },
+        ] {
+            let same = Entry { guid: "1", ..entry.clone() }
+            assert on_day(9, [feed_of("blog", [same.clone()])])? != ""
+            let db = bsqlite.Database.open(STORE)?
+            defer bsqlite.Database.close(move db)
+            assert stored_of(mut db, "https://blog/feed")? == [Stored { id: .Some(1), source: "blog", shown: true, entry: same }]
+        }
+    }
+}
+
+/// The bookmarks page, with the star of each entry.
+priv fn stars() -> str needs { std.sys.Fs } fails { bsqlite.Error } {
+    std.text.join(["${row.title} ${if row.bookmarked { "★" } else { "☆" }}" for row in list(STORE, Page { shelf: .Bookmarks })?.rows], ", ")
+}
+
+test "lets a removed bookmark be put back in its place for ten minutes" {
+    provide { std.sys.MemFs } {
+        let feeds: Vec<Feed> = [feed_of("blog", [entry_of("b", 2), entry_of("a", 1)])]
+        keep(STORE, mut feeds, true, 0)?
+        set_bookmark(STORE, 1, true, 1)?
+        set_bookmark(STORE, 2, true, 2)?
+        assert stars()? == "b ★, a ★"
+        set_bookmark(STORE, 1, false, 1_000)?
+        keep(STORE, mut feeds, true, 1_600)?
+        assert stars()? == "b ★, a ☆"
+        set_bookmark(STORE, 1, true, 1_600)?
+        assert stars()? == "b ★, a ★"
+        set_bookmark(STORE, 1, false, 2_000)?
+        keep(STORE, mut feeds, true, 2_601)?
+        assert stars()? == "b ★"
+        set_bookmark(STORE, 1, true, 2_601)?
+        assert stars()? == "a ★, b ★"
+    }
+}
+
+test "pages through entries of the same second without gaps or repeats" {
+    provide { std.sys.MemFs } {
+        let feeds: Vec<Feed> = [feed_of("blog", [entry_of("$n", 3) for n in 0..200])]
+        keep(STORE, mut feeds, true, 0)?
+        let first = list(STORE, Page { shelf: .News })?
+        assert first.rows.len() == 100
+        // What arrives in between does not move the older ones.
+        feeds[0].fresh = .Some([entry_of("later", 3)])
+        keep(STORE, mut feeds, true, 0)?
+        let second = list(STORE, Page { shelf: .News, from: first.older })?
+        assert second.older is .None
+        let titles = [row.title.clone() for row in first.rows]
+        for row in second.rows { titles.push(row.title.clone()) }
+        assert titles == ["$n" for n in 0..200]
+    }
+}
+
+test "keeps its secret, and everything else in the one file" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("store")?
+        defer std.r#test.TempDir.close(move dir)?
+        let path = dir.join(STORE_FILE)?
+        assert prepare_store(path, "one")? == "one"
+        let feeds: Vec<Feed> = [feed_of("blog", [entry_of("a", 3)])]
+        keep(path, mut feeds, true, 0)?
+        set_bookmark(path, 1, true, 0)?
+        assert prepare_store(path, "two")? == "one"
+        assert list(path, Page { shelf: .Bookmarks })?.rows.len() == 1
+        assert std.sys.Fs.list(dir.path())?.len() == 1
+    }
+}
+
+test "keeps what a feed has sent until it is stored" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.write(STORE, std.bytes.of_str(std.text.repeat("not a database ", 100)))?
+        let feeds: Vec<Feed> = [feed_of("blog", [entry_of("a", 3)])]
+        let refused = try { keep(STORE, mut feeds, true, 0)?; "" } catch { err => bsqlite.error_text(err) }
+        assert refused == "not a SQLite 3 database"
+        std.sys.Fs.write(STORE, [])?
+        keep(STORE, mut feeds, true, 0)?
+        assert on_shelf(.News)? == "a 3"
+        assert feeds[0].fresh is .None
+    }
+}

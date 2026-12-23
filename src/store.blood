@@ -1,0 +1,215 @@
+namespace rssferatu
+
+priv const STORE_FILE: str = "rssferatu.sqlite"
+priv const PAGE_ROWS: u64 = 100
+/// How long an entry is kept after it has left its feed.
+priv const KEPT_DAYS: i64 = 90
+/// How long a removed bookmark stays on its page, so that it can be put back in its old place.
+priv const SECOND_THOUGHTS: i64 = 600
+
+/// Every entry of every feed, with what the rules ask about, so that they can be applied again when
+/// they change. All times are Unix seconds.
+///
+/// `date` is when an entry was published or, without a date of its own, first seen. It is NULL for what
+/// a feed already had when it was first read: nobody knows how old that is, so no page shows it.
+/// `shown` says whether the feed is still listed and its rules keep the entry, `gone` when the entry
+/// left its feed, and `removed` when its bookmark was removed.
+priv const TABLES: str = "CREATE TABLE IF NOT EXISTS entries (
+    id INTEGER PRIMARY KEY,
+    feed TEXT NOT NULL,
+    guid TEXT NOT NULL,
+    source TEXT NOT NULL,
+    title TEXT NOT NULL,
+    link TEXT,
+    date INTEGER,
+    shown INTEGER NOT NULL,
+    gone INTEGER,
+    bookmarked INTEGER,
+    removed INTEGER,
+    author TEXT NOT NULL,
+    tags TEXT NOT NULL,
+    comments TEXT NOT NULL,
+    content TEXT NOT NULL,
+    UNIQUE (feed, guid)
+);
+CREATE INDEX IF NOT EXISTS shown_entries ON entries (shown, date);
+CREATE TABLE IF NOT EXISTS secret (id INTEGER PRIMARY KEY CHECK (id = 1), value TEXT NOT NULL);"
+
+priv const WRITE_ENTRY: str = "INSERT INTO entries (id, feed, guid, source, title, link, date, shown, gone, author, tags, comments, content)
+    VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
+    ON CONFLICT (id) DO UPDATE SET guid = ?3, source = ?4, title = ?5, link = ?6, date = ?7, shown = ?8, gone = ?9, author = ?10, tags = ?11, comments = ?12, content = ?13"
+
+/// The two lists of entries that a page can show.
+@derive(Copy, Eq, Show)
+priv enum Shelf { News, Bookmarks }
+
+/// Where a page begins: below the entry `id`, which stands at the time `at` in its list.
+@derive(Copy, Eq, Show)
+priv struct Place { at: i64, id: i64 }
+
+/// One entry on a page.
+@derive(Eq, Show)
+priv struct Row { id: i64, title: str, link: Option<str>, source: str, date: std.time.Timestamp, bookmarked: bool }
+
+/// A page of a list, and where the next one begins if there is more.
+@derive(Eq, Show)
+priv struct Listing { rows: Vec<Row> = [], older: Option<Place> = .None }
+
+/// Makes sure that there is a database at `path`, and gives the secret in it, which is `random` if it has
+/// none yet.
+priv fn prepare_store(path: str, random: str) -> str needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open_rw(path)?
+    defer bsqlite.Database.close(move db)
+    let _ = db.exec(TABLES)?
+    let _ = db.exec_params("INSERT OR IGNORE INTO secret VALUES (1, ?1)", [sql_text(random)])?
+    text_in(db.query("SELECT value FROM secret")?.rows[0], 0)
+}
+
+/// One stored entry, or a new one without an `id`. When it was `published` is the `date` in the table.
+@derive(Eq, Show)
+priv struct Stored { id: Option<i64> = .None, source: str = "", shown: bool = false, gone: Option<i64> = .None, entry: Entry }
+
+/// Stores what the feeds have sent, and applies the list and its rules to everything stored. When the
+/// list cannot be read, nobody knows which feeds are still `listed`.
+priv fn keep(path: str, mut feeds: Vec<Feed>, listed: bool, now: i64) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open_rw(path)?
+    defer bsqlite.Database.close(move db)
+    db.transaction_immediate(|mut tx: bsqlite.Database| {
+        let _ = tx.exec(TABLES)?
+        for feed in feeds { update(mut tx, feed, now)? }
+        if listed { hide_unlisted(mut tx, feeds, now)? }
+        let _ = tx.exec_params("UPDATE entries SET bookmarked = NULL, removed = NULL WHERE removed < ?1", [.Int(now - SECOND_THOUGHTS)])?
+        let _ = tx.exec_params("DELETE FROM entries WHERE gone < ?1 AND bookmarked IS NULL", [.Int(now - KEPT_DAYS * 86_400)])?
+    })?
+    for feed in mut feeds { feed.fresh = .None }
+}
+
+/// Brings everything stored of `feed` up to date. bsqlite only finds rows quickly when it reads them or
+/// goes by their id, so this reads them all at once and writes back those that have changed.
+priv fn update(mut db: bsqlite.Database, feed: Feed, now: i64) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let before = stored_of(mut db, feed.source.url)?
+    let after = before.clone()
+    if feed.fresh is .Some(entries) { merge(mut after, feed, entries, now) }
+    // Broken rules keep nothing.
+    let filter = try { Option.Some(read_rules(feed.source.rules, now)?) } catch { RuleError { .. } => .None }
+    for item in mut after {
+        // What the list calls "Videos" only gets its real name from the feed itself.
+        if feed.problem is .None || item.source.is_empty() { item.source = name_of(feed) }
+        item.shown = filter is .Some(rules) && !drops(rules, item.entry, now)
+    }
+    for i in 0..after.len() {
+        if i < before.len() && after[i] == before[i] { continue }
+        let Stored { id, source, shown, gone, entry } = after[i].clone()
+        let _ = db.exec_params(WRITE_ENTRY, [
+            sql_int(id), sql_text(feed.source.url), sql_text(entry.guid), sql_text(source), sql_text(entry.title), sql_option(entry.link),
+            if entry.published is .Some(date) { .Int(unix_seconds(date)) } else { .Null }, .Int(if shown { 1 } else { 0 }), sql_int(gone),
+            sql_text(entry.author), sql_text(std.text.join(entry.tags, "\n")), sql_text(entry.comments), sql_text(entry.content),
+        ])?
+    }
+}
+
+/// Brings what is `stored` of `feed` in line with `entries`, which is all it has now.
+priv fn merge(mut stored: Vec<Stored>, feed: Feed, entries: Vec<Entry>, now: i64) {
+    let first_seen: Option<std.time.Timestamp> = if stored.is_empty() { .None } else { .Some(std.time.Timestamp { ns: now * 1_000_000_000 }) }
+    let places = Map.new<str, u64>()
+    for i in 0..stored.len() { places.insert(stored[i].entry.guid.clone(), i) }
+    let current = Set.new<str>()
+    for entry in entries { current.insert(entry.guid.clone()) }
+    // Backwards, because of two entries with the same date, a page shows the one stored last first.
+    for i in 0..entries.len() {
+        let entry = entries[entries.len() - 1 - i].clone()
+        if entry.link is .None { entry.link = feed.source.site.clone() }
+        let place = places.lookup(entry.guid) ?? renamed(stored, entry, current) ?? stored.len()
+        if place == stored.len() { stored.push(Stored { entry: Entry { published: first_seen, ..entry.clone() } }) }
+        if entry.published is .None { entry.published = stored[place].entry.published }
+        stored[place].entry = move entry
+        stored[place].gone = .None
+    }
+    for item in mut stored { if item.gone is .None && !current.contains(item.entry.guid) { item.gone = .Some(now) } }
+}
+
+/// Where the same entry is stored under a guid that its feed no longer uses. It is the same if it has the
+/// title and the date of `entry` or, without a date, its title and link.
+priv fn renamed(stored: Vec<Stored>, entry: Entry, current: Set<str>) -> Option<u64> {
+    for i in 0..stored.len() {
+        if stored[i].entry.title != entry.title || current.contains(stored[i].entry.guid) { continue }
+        let same = if entry.published is .Some(_) { stored[i].entry.published == entry.published } else { stored[i].entry.link == entry.link }
+        if same { return .Some(i) }
+    }
+    .None
+}
+
+/// Everything stored of the feed at `url`.
+priv fn stored_of(mut db: bsqlite.Database, url: str) -> Vec<Stored> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let rows = db.query_params("SELECT id, guid, source, title, link, date, shown, gone, author, tags, comments, content FROM entries WHERE feed = ?1", [sql_text(url)])?.rows
+    [Stored {
+        id: row.vals[0].as_i64(),
+        source: text_in(row, 2),
+        shown: row.vals[6].as_i64() == .Some(1),
+        gone: row.vals[7].as_i64(),
+        entry: Entry {
+            guid: text_in(row, 1),
+            title: text_in(row, 3),
+            link: row.vals[4].as_str(),
+            published: time_in(row, 5),
+            author: text_in(row, 8),
+            tags: text_in(row, 9).lines(),
+            comments: text_in(row, 10),
+            content: text_in(row, 11),
+        },
+    } for row in rows]
+}
+
+/// Entries of a feed that is no longer in the list leave the page at once, and the database later.
+priv fn hide_unlisted(mut db: bsqlite.Database, feeds: Vec<Feed>, now: i64) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let listed = Set.new<str>()
+    for feed in feeds { listed.insert(feed.source.url.clone()) }
+    for row in db.query("SELECT DISTINCT feed FROM entries WHERE shown = 1 OR gone IS NULL")?.rows {
+        if listed.contains(text_in(row, 0)) { continue }
+        let _ = db.exec_params("UPDATE entries SET shown = 0, gone = COALESCE(gone, ?2) WHERE feed = ?1", [row.vals[0].clone(), .Int(now)])?
+    }
+}
+
+/// Bookmarks the entry `id`, or removes its bookmark.
+priv fn set_bookmark(path: str, id: i64, bookmarked: bool, now: i64) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open_rw(path)?
+    defer bsqlite.Database.close(move db)
+    let change = if bookmarked { "bookmarked = COALESCE(bookmarked, ?2), removed = NULL" } else { "removed = ?2" }
+    let _ = db.exec_params("UPDATE entries SET $change WHERE id = ?1", [.Int(id), .Int(now)])?
+}
+
+/// What `page` shows, newest first.
+priv fn list(path: str, page: Page) -> Listing needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open(path)?
+    defer bsqlite.Database.close(move db)
+    let (time, on_shelf) = match page.shelf { .News => ("date", "shown = 1"), .Bookmarks => ("bookmarked", "bookmarked IS NOT NULL") }
+    let top = page.from ?? Place { at: std.i64.MAX, id: 0 }
+    let found = db.query_params("SELECT id, title, link, source, date, bookmarked IS NOT NULL AND removed IS NULL, $time FROM entries
+        WHERE $on_shelf AND ($time < ?1 OR $time = ?1 AND id < ?2) ORDER BY $time DESC, id DESC LIMIT ${PAGE_ROWS + 1}", [.Int(top.at), .Int(top.id)])?.rows
+    let listing = Listing {}
+    if found.len() > PAGE_ROWS {
+        found.truncate(PAGE_ROWS)
+        let last = found[PAGE_ROWS - 1].clone()
+        listing.older = .Some(Place { at: last.vals[6].as_i64() ?? 0, id: last.vals[0].as_i64() ?? 0 })
+    }
+    for row in found {
+        let date = time_in(row, 4) ?? continue
+        let bookmarked = row.vals[5].as_i64() == .Some(1)
+        listing.rows.push(Row { id: row.vals[0].as_i64() ?? 0, title: text_in(row, 1), link: row.vals[2].as_str(), source: text_in(row, 3), date, bookmarked })
+    }
+    listing
+}
+
+priv fn sql_text(text: str) -> bsqlite.OwnedVal { bsqlite.OwnedVal.text(text) }
+
+priv fn sql_option(text: Option<str>) -> bsqlite.OwnedVal { if text is .Some(some) { sql_text(some) } else { .Null } }
+
+priv fn sql_int(number: Option<i64>) -> bsqlite.OwnedVal { if number is .Some(some) { .Int(some) } else { .Null } }
+
+priv fn text_in(row: bsqlite.OutRow, column: u64) -> str { row.vals[column].as_str() ?? "" }
+
+priv fn time_in(row: bsqlite.OutRow, column: u64) -> Option<std.time.Timestamp> {
+    .Some(std.time.Timestamp { ns: row.vals[column].as_i64()? * 1_000_000_000 })
+}
+
+priv fn unix_seconds(at: std.time.Timestamp) -> i64 { at.ns / 1_000_000_000 }

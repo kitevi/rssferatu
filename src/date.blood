@@ -1,11 +1,11 @@
 namespace rssferatu
 
-/// Reads the dates feeds really use: RFC 3339 in Atom and RFC 822 in RSS, with or without a weekday
-/// or seconds. Anything else is `.None`, and the entry counts as undated.
+/// Reads the dates feeds really use, to the second: RFC 3339 in Atom and RFC 822 in RSS, with or without
+/// a weekday or seconds. Anything else is `.None`, and the entry counts as undated.
 priv fn parse_feed_date(text: str) -> Option<std.time.Timestamp> {
     let trimmed = text.trim()
     let atom = try { Option.Some(std.time.parse_rfc3339(trimmed)?) } catch { std.Malformed { .. } => .None }
-    if atom is .Some(_) { return atom }
+    if atom is .Some(at) { return .Some(std.time.Timestamp { ns: unix_seconds(at) * 1_000_000_000 }) }
     parse_rfc822(trimmed)
 }
 

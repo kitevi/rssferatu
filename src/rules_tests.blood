@@ -4,10 +4,12 @@ namespace rssferatu
 priv const NOON: i64 = 1_798_027_200
 
 /// A post with something different in each part.
-priv fn post() -> Article {
-    Article {
-        entry: Entry { title: "The title", link: .Some("https://site/post"), published: parse_feed_date("2026-12-20T12:00:00Z") },
-        address: "https://site/post",
+priv fn post() -> Entry {
+    Entry {
+        guid: "1",
+        title: "The title",
+        link: .Some("https://site/post"),
+        published: parse_feed_date("2026-12-20T12:00:00Z"),
         author: "An author",
         tags: ["one tag", "another"],
         content: "<p class=\"lead\">The content</p>",
@@ -96,10 +98,9 @@ test "a date rule asks when an entry is from" {
         ("before:2026-12-24", "", true),
         ("max-age:1s", "", false),
     ] {
-        let article = post()
-        article.entry.published = parse_feed_date(date)
+        let entry = Entry { published: parse_feed_date(date), ..post() }
         let filter = read_rules(Rules { block: "EntryDate=$rule" }, NOON)?
-        assert drops(filter, article, NOON) == found
+        assert drops(filter, entry, NOON) == found
     }
 }
 

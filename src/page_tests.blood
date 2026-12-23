@@ -1,97 +1,80 @@
 namespace rssferatu
 
-priv fn at(text: str) -> Option<std.time.Timestamp> { parse_feed_date(text) }
-
-priv fn feed_of(title: str, entries: Vec<Entry>) -> Feed {
-    Feed { source: Source { title: title.clone(), url: "https://$title/feed", site: .Some("https://$title/") }, entries: entries.clone() }
+priv fn row_of(id: i64, title: str, link: Option<str>, bookmarked: bool) -> Row {
+    Row { id, title: title.clone(), link: link.clone(), source: "Site & Co", date: std.time.Timestamp { ns: 1_798_027_200_000_000_000 }, bookmarked }
 }
 
-test "lists entries newest first, with their source and date" {
+test "lists entries with their source and date, and with stars where there are bookmarks" {
     provide { std.sys.Clock.Fixed } {
-        let page = front_page(News { feeds: [
-            feed_of("a", [
-                Entry { title: "Older", link: .Some("https://a/1"), published: at("2026-12-03T12:00:00Z") },
-                Entry { title: "Newest", link: .Some("https://a/2"), published: at("2026-12-23T12:00:00Z") },
-            ]),
-            feed_of("b", [Entry { title: "Between", link: .Some("https://b/1"), published: at("2026-12-10T12:00:00Z") }]),
-        ] }).into_str()
-        let rows = [line.clone() for line in page.lines() if line.starts_with("<li>")]
-        assert rows == [
-            "<li><a href=\"https://a/2\" target=\"_blank\" rel=\"noopener\">Newest</a><p>a, <time datetime=\"2026-12-23T12:00:00Z\">23 Dec 2026</time></p></li>",
-            "<li><a href=\"https://b/1\" target=\"_blank\" rel=\"noopener\">Between</a><p>b, <time datetime=\"2026-12-10T12:00:00Z\">10 Dec 2026</time></p></li>",
-            "<li><a href=\"https://a/1\" target=\"_blank\" rel=\"noopener\">Older</a><p>a, <time datetime=\"2026-12-03T12:00:00Z\">3 Dec 2026</time></p></li>",
-        ]
-        assert !page.contains("<h2")
+        let listing = Listing { rows: [row_of(7, "Linked", .Some("https://a/1"), true), row_of(5, "Not linked", .None, false)] }
+        let linked = "<li id=\"e7\"><a href=\"https://a/1\" target=\"_blank\" rel=\"noopener\">Linked</a><p>Site &amp; Co, <time datetime=\"2026-12-23T12:00:00Z\">23 Dec 2026</time></p>"
+        let not_linked = "<li id=\"e5\"><span>Not linked</span><p>Site &amp; Co, <time datetime=\"2026-12-23T12:00:00Z\">23 Dec 2026</time></p>"
+        let plain = list_page(Page { shelf: .News }, listing, News {}, false).into_str()
+        assert plain.contains("<body>\n<main>\n<ul role=\"list\">\n$linked</li>\n$not_linked</li>\n</ul>\n</main>")
+        let full = list_page(Page { shelf: .News, from: .Some(Place { at: 60, id: 9 }) }, listing, News {}, true).into_str()
+        assert full.contains("<nav aria-label=\"Lists\"><a href=\"./\" aria-current=\"true\">News</a><a href=\"bookmarks\">Bookmarks</a></nav>\n<main>
+<form method=\"post\" action=\"bookmarks\">\n<input type=\"hidden\" name=\"shelf\" value=\"news\">\n<input type=\"hidden\" name=\"before\" value=\"60.9\">\n<ul role=\"list\">
+$linked<button name=\"remove\" value=\"7\" aria-label=\"Bookmark: Linked\" aria-pressed=\"true\">★</button></li>
+$not_linked<button name=\"add\" value=\"5\" aria-label=\"Bookmark: Not linked\" aria-pressed=\"false\">☆</button></li>\n</ul>\n</form>\n")
     }
 }
 
 test "shows what strangers write as text, never as markup" {
     provide { std.sys.Clock.Fixed } {
-        let page = front_page(News { feeds: [feed_of("a", [
-            Entry { title: "<script>alert(1)</script> & \"more\"", link: .Some("https://a/\"><script>"), published: at("2026-12-23T12:00:00Z") },
-            Entry { title: "Trick", link: .Some("javascript:alert(1)"), published: at("2026-12-22T12:00:00Z") },
-        ])] }).into_str()
+        let title = "\"><script>alert(1)</script> & more"
+        let page = list_page(Page { shelf: .News }, Listing { rows: [
+            row_of(1, title, .Some("https://a/\"><script>"), false),
+            row_of(2, "Trick", .Some("javascript:alert(1)"), false),
+        ] }, News { notices: [title] }, true).into_str()
         assert !page.contains("<script")
         assert !page.contains("javascript:")
-        assert page.contains("&lt;script&gt;alert(1)&lt;/script&gt; &amp; &quot;more&quot;</a>")
+        assert page.contains(">&quot;&gt;&lt;script&gt;alert(1)&lt;/script&gt; &amp; more</a>")
     }
 }
 
-test "leaves out entries that are dropped or that nobody can date, and dates the others by when they were first seen" {
+test "links to the pages before and after" {
     provide { std.sys.Clock.Fixed } {
-        let page = front_page(News { feeds: [feed_of("manga", [
-            Entry { title: "Chapter 3", link: .None, published: .None, seen: at("2026-12-23T12:00:00Z"), dropped: true },
-            Entry { title: "Chapter 2", link: .None, published: .None, seen: at("2026-12-23T12:00:00Z") },
-            Entry { title: "Chapter 1", link: .None, published: .None },
-        ])] }).into_str()
-        // Without an address of its own, an entry leads to its feed's site.
-        assert page.contains("<li><a href=\"https://manga/\" target=\"_blank\" rel=\"noopener\">Chapter 2</a><p>manga, <time datetime=\"2026-12-23T12:00:00Z\">23 Dec 2026</time></p></li>")
-        assert !page.contains("Chapter 1") && !page.contains("Chapter 3")
+        let place = Option.Some(Place { at: -60, id: 9 })
+        for (page, older, links) in [
+            (Page { shelf: .News }, Option<Place>.None, ""),
+            (Page { shelf: .News }, place, "<a href=\"./?before=-60.9\">Older</a>"),
+            (Page { shelf: .Bookmarks, from: place }, place, "<a href=\"bookmarks\">Newest</a><a href=\"bookmarks?before=-60.9\">Older</a>"),
+            (Page { shelf: .News, from: place }, .None, "<a href=\"./\">Newest</a>"),
+        ] {
+            let html = list_page(page, Listing { older }, News {}, false).into_str()
+            assert html.contains("<nav aria-label=\"Pages\">$links</nav>") == !links.is_empty()
+            assert html.contains("<nav") == !links.is_empty()
+        }
     }
 }
 
-test "names YouTube's Videos playlists after their channel" {
+test "says on the first page of the news what is wrong" {
     provide { std.sys.Clock.Fixed } {
-        let clip = Entry { title: "Clip", link: .Some("https://v/1"), published: at("2026-12-23T12:00:00Z") }
-        let page = front_page(News { feeds: [
-            Feed { channel: .Some("Good Work"), problem: .Some("HTTP 500"), ..feed_of("Videos", [clip.clone()]) },
-            // A name the list chose stays.
-            Feed { channel: .Some("Saturday Night Live"), ..feed_of("SNL", [clip]) },
-        ] }).into_str()
-        assert page.contains("<p>Good Work, <time")
-        assert page.contains("<li>Good Work<p>HTTP 500</p></li>")
-        assert page.contains("<p>SNL, <time")
+        let broken = Feed { problem: .Some("HTTP 404 Not Found"), channel: .Some("Good Work"), ..quiet("Videos") }
+        let news = News { feeds: [quiet("fine"), broken], notices: ["Mind the list."] }
+        let first = list_page(Page { shelf: .News }, Listing {}, news, true).into_str()
+        assert first.contains("<main>\n<p>Mind the list.</p>\n<p><a href=\"#problems\">1 feed is not loading</a></p>\n")
+        assert first.contains("<h2 id=\"problems\">Not loading</h2>\n<ul role=\"list\">\n<li>Good Work<p>HTTP 404 Not Found</p></li>\n</ul>")
+        for page in [Page { shelf: .News, from: .Some(Place { at: 60, id: 9 }) }, Page { shelf: .Bookmarks }] {
+            let other = list_page(page, Listing {}, news, true).into_str()
+            assert !other.contains("Mind the list.") && !other.contains("not loading") && !other.contains("Good Work")
+        }
     }
 }
 
-test "lists the feeds that do not load, with the reason" {
+test "says how to make a bookmark while there are none" {
     provide { std.sys.Clock.Fixed } {
-        let broken = Feed { problem: .Some("HTTP 404 Not Found"), ..feed_of("broken", []) }
-        let page = front_page(News { feeds: [feed_of("fine", []), broken] }).into_str()
-        assert page.contains("<p><a href=\"#problems\">1 feed is not loading</a></p>")
-        assert page.contains("<h2 id=\"problems\">Not loading</h2>\n<ul role=\"list\">\n<li>broken<p>HTTP 404 Not Found</p></li>\n</ul>")
+        for (shelf, said) in [(Shelf.Bookmarks, true), (.News, false)] {
+            assert list_page(Page { shelf }, Listing {}, News {}, true).into_str().contains("<p>No bookmarks yet. The ☆ beside an entry makes one.</p>") == said
+        }
     }
 }
 
 test "says when the feeds last answered, and which build this is" {
     provide { std.sys.Clock.Fixed } {
-        let old = Feed { answered: at("2026-12-23T12:00:00Z"), ..feed_of("a", []) }
-        let new = Feed { answered: at("2026-12-23T13:05:00Z"), ..feed_of("b", []) }
-        let page = front_page(News { feeds: [new, old], notices: ["Mind the list."] }).into_str()
-        assert page.contains("<main>\n<p>Mind the list.</p>\n")
+        let old = Feed { answered: parse_feed_date("2026-12-23T12:00:00Z"), ..quiet("a") }
+        let new = Feed { answered: parse_feed_date("2026-12-23T13:05:00Z"), ..quiet("b") }
+        let page = list_page(Page { shelf: .News }, Listing {}, News { feeds: [new, old] }, false).into_str()
         assert page.ends_with("<footer>\n<p>Updated 23 Dec 2026, 13:05</p>\n<p>${build_info()}</p>\n</footer>\n</body>\n</html>\n")
-    }
-}
-
-test "serves the page at / and nothing else" {
-    let page = std.sync.Shared.new_mutex(http.SafeHtml.raw_trusted("<p>news</p>"))
-    defer std.sync.Shared.release_mutex(move page)
-    provide { ReaderApp(page) } {
-        let reply = http.call(.Get, "/")
-        assert reply.status == 200
-        assert reply.content_type == "text/html; charset=utf-8"
-        assert std.text.from_utf8_slice(reply.body.as_bytes())? == "<p>news</p>"
-        assert http.call(.Get, "/favicon.ico").status == 404
-        assert http.call(.Post, "/").status == 405
     }
 }

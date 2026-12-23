@@ -1,10 +1,10 @@
 namespace rssferatu
 
 priv fn why_not(raw: [u8]) -> str {
-    try { "read ${parse_feed(raw)?.articles.len()} entries" } catch { FeedError { reason } => reason }
+    try { "read ${entries_in(raw)?.len()} entries" } catch { FeedError { reason } => reason }
 }
 
-priv fn entries_in(raw: [u8]) -> Vec<Entry> fails { FeedError } { [article.entry.clone() for article in parse_feed(raw)?.articles] }
+priv fn entries_in(raw: [u8]) -> Vec<Entry> fails { FeedError } { parse_feed(raw)?.entries }
 
 test "reads RSS, ignoring extensions that reuse its names" {
     let entries = entries_in("<?xml version='1.0'?>
@@ -15,41 +15,40 @@ test "reads RSS, ignoring extensions that reuse its names" {
 <media:content><media:title>author</media:title></media:content>
 <pubDate>Wed, 23 Dec 2026 12:00:00 GMT</pubDate><description>&lt;p&gt;Hi&lt;/p&gt;</description></item>
 </channel></rss>")?
-    assert entries == [Entry { title: "Cats & <dogs>", link: .Some("https://site/1"), published: parse_feed_date("2026-12-23T12:00:00Z") }]
+    assert entries == [Entry {
+        guid: "https://site/1", title: "Cats & <dogs>", link: .Some("https://site/1"), published: parse_feed_date("2026-12-23T12:00:00Z"),
+        content: "<p>Hi</p>",
+    }]
 }
 
 test "reads Atom, where a link without rel is the article" {
     let entries = entries_in("<feed xmlns='http://www.w3.org/2005/Atom'><title>Blog</title>
-<entry><title type='html'>It&amp;#39;s  here</title><link rel='self' href='https://blog/1.atom'/><link href='https://blog/1'/>
+<entry><id>tag:blog,1</id><title type='html'>It&amp;#39;s  here</title><link rel='self' href='https://blog/1.atom'/><link href='https://blog/1'/>
 <updated>2026-12-23T12:00:00Z</updated></entry>
 <entry><title>Two</title><link rel='alternate' href='https://blog/2'/>
 <published>2026-12-22T12:00:00Z</published><updated>2026-12-23T12:00:00Z</updated></entry></feed>")?
     assert entries == [
-        Entry { title: "It's here", link: .Some("https://blog/1"), published: parse_feed_date("2026-12-23T12:00:00Z") },
-        Entry { title: "Two", link: .Some("https://blog/2"), published: parse_feed_date("2026-12-22T12:00:00Z") },
+        Entry { guid: "tag:blog,1", title: "It's here", link: .Some("https://blog/1"), published: parse_feed_date("2026-12-23T12:00:00Z") },
+        Entry { guid: "https://blog/2", title: "Two", link: .Some("https://blog/2"), published: parse_feed_date("2026-12-22T12:00:00Z") },
     ]
     // The same document may give every element a prefix.
     let prefixed = entries_in("<a:feed xmlns:a='http://www.w3.org/2005/Atom'><a:entry><a:title>P</a:title><a:link href='https://p/'/></a:entry></a:feed>")?
-    assert prefixed == [Entry { title: "P", link: .Some("https://p/"), published: .None }]
+    assert prefixed == [Entry { guid: "https://p/", title: "P", link: .Some("https://p/"), published: .None }]
 }
 
 test "keeps what rules can ask about, and falls back on the feed" {
     let rss = parse_feed("<rss xmlns:dc='http://purl.org/dc/elements/1.1/' xmlns:content='http://purl.org/rss/1.0/modules/content/'><channel>
 <link>https://site/</link><managingEditor>Desk</managingEditor><category>News</category>
 <item><title>Full</title><link>https://site/1</link><dc:creator>Ann</dc:creator><dc:creator>Ben</dc:creator>
-<category>Cats</category><category> Dogs </category><category> </category><comments>https://site/1/talk</comments>
+<category>Cats</category><category> Big\n dogs </category><category> </category><comments>https://site/1/talk</comments>
 <description>Short</description><content:encoded><![CDATA[<p>Long</p>]]></content:encoded></item>
 <item><title>Bare</title><description>Short</description></item></channel></rss>")?
-    assert rss.articles == [
-        Article {
-            entry: Entry { title: "Full", link: .Some("https://site/1"), published: .None },
-            address: "https://site/1", author: "Ann, Ben", tags: ["Cats", "Dogs"], content: "<p>Long</p>", comments: "https://site/1/talk",
+    assert rss.entries == [
+        Entry {
+            guid: "https://site/1", title: "Full", link: .Some("https://site/1"), published: .None,
+            author: "Ann, Ben", tags: ["Cats", "Big dogs"], content: "<p>Long</p>", comments: "https://site/1/talk",
         },
-        // The entry itself still has no link.
-        Article {
-            entry: Entry { title: "Bare", link: .None, published: .None },
-            address: "https://site/", author: "Desk", tags: ["News"], content: "Short",
-        },
+        Entry { guid: "Bare", title: "Bare", link: .Some("https://site/"), published: .None, author: "Desk", tags: ["News"], content: "Short" },
     ]
 
     let atom = parse_feed("<feed xmlns='http://www.w3.org/2005/Atom' xmlns:media='http://search.yahoo.com/mrss/'>
@@ -58,15 +57,12 @@ test "keeps what rules can ask about, and falls back on the feed" {
 <category term='cats' label='Cats'/><category term='dogs'/>
 <media:group><media:title>No</media:title><media:description>One &amp;amp;\ntwo</media:description></media:group></entry>
 <entry><title>Bare</title><content>Long</content><summary>Short</summary></entry></feed>")?
-    assert atom == Document { author: "Channel", articles: [
-        Article {
-            entry: Entry { title: "Clip", link: .Some("https://tube/1"), published: .None },
-            address: "https://tube/1", author: "Guest", tags: ["Cats", "dogs"], content: "One &amp;<br>two", comments: "https://tube/1/talk",
+    assert atom == Document { author: "Channel", entries: [
+        Entry {
+            guid: "https://tube/1", title: "Clip", link: .Some("https://tube/1"), published: .None,
+            author: "Guest", tags: ["Cats", "dogs"], content: "One &amp;<br>two", comments: "https://tube/1/talk",
         },
-        Article {
-            entry: Entry { title: "Bare", link: .None, published: .None },
-            address: "https://tube/channel", author: "Channel", content: "Long",
-        },
+        Entry { guid: "Bare", title: "Bare", link: .Some("https://tube/channel"), published: .None, author: "Channel", content: "Long" },
     ] }
 }
 
@@ -76,12 +72,18 @@ test "gets by without titles, links and dates" {
 <item><title>No address</title><guid isPermaLink='false'>https://site/?p=1</guid></item>
 <item><title>Script</title><link>javascript:alert(1)</link></item>
 <item/><item></item></channel></rss>")?
-    assert entries == [
-        Entry { title: "We've shipped it", link: .Some("https://site/guid"), published: .None },
-        Entry { title: "No address", link: .None, published: .None },
-        Entry { title: "Script", link: .None, published: .None },
-        Entry { title: "Untitled", link: .None, published: .None },
+    assert [(entry.guid.clone(), entry.title.clone(), entry.link.clone() ?? "") for entry in entries] == [
+        ("https://site/guid", "We've shipped it", "https://site/guid"),
+        ("https://site/?p=1", "No address", ""),
+        ("Script", "Script", ""),
+        ("Untitled", "Untitled", ""),
     ]
+}
+
+test "tells entries apart by their titles when their guids do not" {
+    let entries = entries_in("<rss><channel><item><guid>1</guid><title>A</title></item><item><guid>2</guid><title>A</title></item>
+<item><guid>3</guid><title>A</title></item><item><guid>3</guid><title>B</title></item><item><guid>3</guid><title>B</title></item></channel></rss>")?
+    assert [entry.guid.clone() for entry in entries] == ["1", "2", "3 A", "3 B"]
 }
 
 test "drops tags without breaking words or gluing them together" {

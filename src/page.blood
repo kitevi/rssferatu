@@ -1,98 +1,150 @@
 namespace rssferatu
 
-priv const MAX_ROWS: u64 = 100
-
 /// No colors of our own: the browser's follow the reader's light, dark or high-contrast choice, and
 /// its color for visited links marks what has been read.
 priv const PAGE_STYLE: str = ":root { color-scheme: light dark; font: 1rem/1.5 system-ui, sans-serif; }
 body { max-width: 40rem; margin: 0 auto; padding: 1rem; }
 h2 { font-size: 1.25rem; }
+nav a { display: inline-block; padding: .75rem 1.5rem .75rem 0; }
+[aria-current] { font-weight: bold; }
 ul { list-style: none; margin: 0; padding: 0; }
-li { position: relative; padding: .75rem 0; overflow-wrap: anywhere; }
+li { position: relative; display: grid; grid-template-columns: 1fr auto; padding: .75rem 0; overflow-wrap: anywhere; scroll-margin-top: 40vh; }
 li + li { border-top: 1px solid #8886; }
 li a::after { content: ''; position: absolute; inset: 0; }
-li p, footer p { margin: 0; font-size: .875rem; }
+li p, footer p { grid-column: 1; margin: 0; font-size: .875rem; }
+li button { position: relative; grid-area: 1 / 2 / span 2; width: 3rem; min-height: 3rem; margin: -.25rem -.75rem -.25rem 0; border: 0; background: none; color: inherit; font-size: 1.5rem; cursor: pointer; }
 a:not(:hover, :focus) { text-decoration: none; }
+[type=password] { box-sizing: border-box; width: 100%; margin-bottom: 1rem; padding: .5rem; font: inherit; }
+form > button { padding: .5rem 1rem; font: inherit; }
 footer { margin-top: 2rem; }
 "
 
-/// The page loads nothing but itself and runs no scripts.
-priv const PAGE_POLICY: str = "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+/// A page loads nothing but itself and runs no scripts.
+priv const PAGE_POLICY: str = "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
 
-/// One entry on the page.
-priv struct Row { title: str, link: Option<str>, source: str, date: std.time.Timestamp }
+/// The one exception. It sends the passphrase as soon as all of it is there.
+priv const PASSPHRASE_SCRIPT: str = "
+const input = document.querySelector('[type=password]')
+input.addEventListener('input', () => {
+  if ([...input.value].length == input.dataset.length) input.form.submit()
+})
+"
 
-/// The page: the newest entries, and the feeds that do not load. An entry that its feed's rules drop
-/// or whose age nobody knows is left out. Titles and addresses come from strangers, so nothing of
-/// theirs goes through `raw`.
-priv fn front_page(news: News) -> http.SafeHtml needs { std.sys.Clock } {
-    let rows: Vec<Row> = []
-    for feed in news.feeds {
-        for entry in feed.entries {
-            if entry.dropped { continue }
-            let known = if entry.published is .Some(_) { entry.published } else { entry.seen }
-            let .Some(date) = known else { continue }
-            rows.push(Row {
-                title: entry.title.clone(),
-                link: if entry.link is .Some(_) { entry.link.clone() } else { feed.source.site.clone() },
-                source: name_of(feed),
-                date,
-            })
-        }
-    }
-    rows.sort_by_key(|row| -row.date.ns)
-    rows.truncate(MAX_ROWS)
-    let failing = [feed.clone() for feed in news.feeds if feed.problem is .Some(_)]
-
-    let page = http.HtmlBuf.new()
-    page.raw("<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n")
-    page.raw("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n")
-    page.raw("<title>rssferatu</title>\n<style>\n$PAGE_STYLE</style>\n</head>\n<body>\n<main>\n")
-    for notice in news.notices {
-        page.elem("p", [], notice)
-        page.raw("\n")
+/// A page of a list. The first page of the news also says what is wrong. Titles and addresses come from
+/// strangers, so nothing of theirs goes through `raw`.
+priv fn list_page(page: Page, listing: Listing, news: News, bookmarks: bool) -> http.SafeHtml needs { std.sys.Clock } {
+    let first = page.from is .None
+    let html = begin_page(page.shelf, bookmarks)
+    let failing: Vec<Feed> = []
+    if first && page.shelf == .News {
+        failing = [feed.clone() for feed in news.feeds if feed.problem is .Some(_)]
+        for notice in news.notices { push_text(mut html, notice) }
     }
     if !failing.is_empty() {
         let count = if failing.len() == 1 { "1 feed is" } else { "${failing.len()} feeds are" }
-        page.raw("<p><a href=\"#problems\">$count not loading</a></p>\n")
+        html.raw("<p><a href=\"#problems\">$count not loading</a></p>\n")
     }
-    if !rows.is_empty() { push_rows(mut page, rows) }
+    if first && page.shelf == .Bookmarks && listing.rows.is_empty() { push_text(mut html, "No bookmarks yet. The ☆ beside an entry makes one.") }
+    if !listing.rows.is_empty() {
+        if bookmarks { begin_form(mut html, page) }
+        push_rows(mut html, listing.rows, bookmarks)
+        if bookmarks { html.raw("</form>\n") }
+    }
+    if !first || listing.older is .Some(_) {
+        html.raw("<nav aria-label=\"Pages\">")
+        if !first { html.elem("a", [("href", page_address(Page { shelf: page.shelf }))], "Newest") }
+        if listing.older is .Some(_) { html.elem("a", [("href", page_address(Page { shelf: page.shelf, from: listing.older }))], "Older") }
+        html.raw("</nav>\n")
+    }
     if !failing.is_empty() {
-        page.raw("<h2 id=\"problems\">Not loading</h2>\n<ul role=\"list\">\n")
+        html.raw("<h2 id=\"problems\">Not loading</h2>\n<ul role=\"list\">\n")
         for feed in failing {
-            page.raw("<li>")
-            page.text(name_of(feed))
-            page.elem("p", [], feed.problem ?? "")
-            page.raw("</li>\n")
+            html.raw("<li>")
+            html.text(name_of(feed))
+            html.elem("p", [], feed.problem ?? "")
+            html.raw("</li>\n")
         }
-        page.raw("</ul>\n")
+        html.raw("</ul>\n")
     }
-    page.raw("</main>\n<footer>\n")
-    if last_answer(news.feeds) is .Some(at) {
-        page.elem("p", [], "Updated ${std.time.format_civil(here(at), "%e %b %Y, %H:%M").trim()}")
-        page.raw("\n")
-    }
-    page.elem("p", [], build_info())
-    page.raw("\n</footer>\n</body>\n</html>\n")
-    page.finish()
+    html.raw("</main>\n<footer>\n")
+    if last_answer(news.feeds) is .Some(at) { push_text(mut html, "Updated ${std.time.format_civil(here(at), "%e %b %Y, %H:%M").trim()}") }
+    push_text(mut html, build_info())
+    html.raw("</footer>\n</body>\n</html>\n")
+    html.finish()
 }
 
-priv fn push_rows(mut page: http.HtmlBuf, rows: Vec<Row>) needs { std.sys.Clock } {
-    // Safari stops calling a list without bullets a list, unless it is told.
-    page.raw("<ul role=\"list\">\n")
-    for row in rows {
-        page.raw("<li>")
-        match row.link {
-            .Some(url) => page.elem("a", [("href", url.clone()), ("target", "_blank"), ("rel", "noopener")], row.title),
-            .None => page.text(row.title),
+/// Asks for the passphrase, which has `length` characters, and keeps in mind what it is wanted for.
+priv fn passphrase_page(length: u64, trouble: str, wish: Wish) -> http.SafeHtml {
+    let html = begin_page(.Bookmarks, true)
+    begin_form(mut html, wish.page)
+    if wish.entry is .Some(id) { push_hidden(mut html, if wish.bookmark { "add" } else { "remove" }, "$id") }
+    if !trouble.is_empty() { html.elem("p", [("role", "alert")], trouble) }
+    html.raw("<label for=\"passphrase\">Passphrase</label>\n<p id=\"hint\">Asked only once in this browser, and sent as soon as it is complete.</p>\n")
+    html.raw("<input type=\"password\" id=\"passphrase\" name=\"passphrase\" data-length=\"$length\" autocomplete=\"current-password\" aria-describedby=\"hint\" required autofocus>\n")
+    html.raw("<button>Unlock</button>\n</form>\n<script>$PASSPHRASE_SCRIPT</script>\n</main>\n</body>\n</html>\n")
+    html.finish()
+}
+
+/// Allows the script of the passphrase page, and only exactly that one.
+priv fn passphrase_policy() -> str {
+    "$PAGE_POLICY; script-src 'sha256-${std.enc.base64_str(std.crypto.sha256(std.bytes.of_str(PASSPHRASE_SCRIPT)), .Standard)}'"
+}
+
+/// Everything up to the list. Only where there are bookmarks, there is a choice between two.
+priv fn begin_page(shelf: Shelf, bookmarks: bool) -> http.HtmlBuf {
+    let html = http.HtmlBuf.new()
+    html.raw("<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n")
+    html.raw("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n")
+    html.raw("<title>${if shelf == .Bookmarks { "Bookmarks - " } else { "" }}rssferatu</title>\n<style>\n$PAGE_STYLE</style>\n</head>\n<body>\n")
+    if bookmarks {
+        html.raw("<nav aria-label=\"Lists\">")
+        for (each, name) in [(Shelf.News, "News"), (Shelf.Bookmarks, "Bookmarks")] {
+            html.raw("<a href=\"${page_address(Page { shelf: each })}\"${if each == shelf { " aria-current=\"true\"" } else { "" }}>$name</a>")
         }
-        page.raw("<p>")
-        page.text(row.source)
-        page.raw(", ")
-        page.elem("time", [("datetime", std.time.format_rfc3339(row.date))], std.time.format_civil(here(row.date), "%e %b %Y").trim())
-        page.raw("</p></li>\n")
+        html.raw("</nav>\n")
     }
-    page.raw("</ul>\n")
+    html.raw("<main>\n")
+    html
+}
+
+/// Begins a form that leads back to `page`.
+priv fn begin_form(mut html: http.HtmlBuf, page: Page) {
+    html.raw("<form method=\"post\" action=\"bookmarks\">\n")
+    push_hidden(mut html, "shelf", if page.shelf == .News { "news" } else { "bookmarks" })
+    if page.from is .Some(place) { push_hidden(mut html, "before", write_place(place)) }
+}
+
+priv fn push_hidden(mut html: http.HtmlBuf, name: str, value: str) {
+    html.open("input", [("type", "hidden"), ("name", name.clone()), ("value", value.clone())])
+    html.raw("\n")
+}
+
+priv fn push_text(mut html: http.HtmlBuf, text: str) {
+    html.elem("p", [], text)
+    html.raw("\n")
+}
+
+priv fn push_rows(mut html: http.HtmlBuf, rows: Vec<Row>, bookmarks: bool) needs { std.sys.Clock } {
+    // Safari stops calling a list without bullets a list, unless it is told.
+    html.raw("<ul role=\"list\">\n")
+    for row in rows {
+        html.raw("<li id=\"e${row.id}\">")
+        match row.link {
+            .Some(url) => html.elem("a", [("href", url.clone()), ("target", "_blank"), ("rel", "noopener")], row.title),
+            .None => html.elem("span", [], row.title),
+        }
+        html.raw("<p>")
+        html.text(row.source)
+        html.raw(", ")
+        html.elem("time", [("datetime", std.time.format_rfc3339(row.date))], std.time.format_civil(here(row.date), "%e %b %Y").trim())
+        html.raw("</p>")
+        if bookmarks {
+            let (name, star) = if row.bookmarked { ("remove", "★") } else { ("add", "☆") }
+            html.elem("button", [("name", name), ("value", "${row.id}"), ("aria-label", "Bookmark: ${row.title}"), ("aria-pressed", "${row.bookmarked}")], star)
+        }
+        html.raw("</li>\n")
+    }
+    html.raw("</ul>\n")
 }
 
 /// What the list calls `feed`. YouTube calls every channel's playlist of its own videos "Videos", so
