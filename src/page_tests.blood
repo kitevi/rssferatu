@@ -24,6 +24,16 @@ $not_linked<button name=\"add\" value=\"5\" aria-label=\"Bookmark: Not linked\" 
     }
 }
 
+test "keeps the reader in place after a bookmark form, and only with bookmarks" {
+    provide { std.sys.Clock.Fixed } {
+        let rows: Vec<Row> = [row_of(1, "One", .None, false)]
+        let plain = list_page(Page { shelf: .News }, Listing { rows: rows.clone() }, News {}, false).into_str()
+        let marked = list_page(Page { shelf: .News }, Listing { rows }, News {}, true).into_str()
+        assert !plain.contains("<script") && !plain.contains("rssferatu.scroll")
+        assert marked.ends_with("<script>$RETURN_SCRIPT</script>\n</body>\n</html>\n")
+    }
+}
+
 test "shows what strangers write as text, never as markup" {
     provide { std.sys.Clock.Fixed } {
         let title = "\"><script>alert(1)</script> & more"
@@ -31,7 +41,8 @@ test "shows what strangers write as text, never as markup" {
             row_of(1, title, .Some("https://a/\"><script>"), false),
             row_of(2, "Trick", .Some("javascript:alert(1)"), false),
         ] }, News { notices: [title] }, true).into_str()
-        assert !page.contains("<script")
+        assert !page.contains("<script>alert(1)</script>")
+        assert page.split("<script").len() == 2
         assert !page.contains("javascript:")
         assert page.contains(">&quot;&gt;&lt;script&gt;alert(1)&lt;/script&gt; &amp; more</a>")
     }

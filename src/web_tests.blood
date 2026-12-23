@@ -30,7 +30,7 @@ test "without a passphrase, there is only news" {
             let page = text_of(news)
             // Without an address of its own, an entry leads to its feed's site.
             assert page.contains("<li id=\"e2\"><a href=\"https://blog/\"")
-            assert !page.contains("<nav") && !page.contains("<form") && !page.contains("<button")
+            assert !page.contains("<nav") && !page.contains("<form") && !page.contains("<button") && !page.contains("<script")
             for (method, path, status) in [(http.Method.Get, "/favicon.ico", 404u16), (.Post, "/", 405), (.Get, "/bookmarks", 404), (.Post, "/bookmarks", 404)] {
                 assert http.call(method, path).status == status
             }
@@ -157,7 +157,7 @@ test "takes no orders from other sites" {
     }
 }
 
-test "allows the one script there is, and only on its page" {
+test "allows its scripts, and only where they are needed" {
     provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Capture } {
         let state = std.sync.Shared.new_mutex(state_with(locked())?)
         defer std.sync.Shared.release_mutex(move state)
@@ -165,9 +165,17 @@ test "allows the one script there is, and only on its page" {
             let asked = http.call(.Get, "/bookmarks")
             let script = text_of(asked).split("<script>")[1].split("</script>")[0].clone()
             let hash = std.enc.base64_str(std.crypto.sha256(std.bytes.of_str(script)), .Standard)
+            assert script == PASSPHRASE_SCRIPT
             assert asked.header("Content-Security-Policy") == .Some("$PAGE_POLICY; script-src 'sha256-$hash'")
             let news = http.call(.Get, "/")
-            assert news.header("Content-Security-Policy") == .Some(PAGE_POLICY) && !text_of(news).contains("<script")
+            let news_script = text_of(news).split("<script>")[1].split("</script>")[0].clone()
+            let news_hash = std.enc.base64_str(std.crypto.sha256(std.bytes.of_str(news_script)), .Standard)
+            assert news_script == RETURN_SCRIPT
+            assert news.header("Content-Security-Policy") == .Some("$PAGE_POLICY; script-src 'sha256-$news_hash'")
+            let cookie = cookie_from(send("", TYPED))
+            let bookmarks = http.call(.Get, "/bookmarks", cookie)
+            assert text_of(bookmarks).contains("<script>$RETURN_SCRIPT</script>")
+            assert bookmarks.header("Content-Security-Policy") == news.header("Content-Security-Policy")
         }
     }
 }

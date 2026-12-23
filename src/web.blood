@@ -53,8 +53,9 @@ priv fn respond(mut state: State, req: http.Request) -> http.Response needs { st
     if shelf == .Bookmarks && known is .None { return ask_passphrase(state, 403u16, "", Wish { page }) }
     let listing = try { list(state.store, page)? } catch { err => return store_trouble(err) }
     if known is .None { for row in mut listing.rows { row.bookmarked = false } }
-    let reply = http.Response.html(200u16, list_page(page, listing, state.news, state.gate.passphrase is .Some(_)))
-        .with_header("Content-Security-Policy", PAGE_POLICY)
+    let bookmarks = state.gate.passphrase is .Some(_)
+    let reply = http.Response.html(200u16, list_page(page, listing, state.news, bookmarks))
+        .with_header("Content-Security-Policy", list_policy(bookmarks))
     // Every visit counts, so only a browser that stays away is asked again.
     if known is .Some(https) { reply.with_header("Set-Cookie", remember(state.gate, https)) } else { reply }
 }

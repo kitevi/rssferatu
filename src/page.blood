@@ -25,15 +25,31 @@ form > button { padding: .5rem 1rem; font: inherit; }
 footer { margin-top: 2rem; }
 "
 
-/// A page loads nothing but itself and runs no scripts.
+/// A page loads nothing but itself; any script it runs is named by its hash.
 priv const PAGE_POLICY: str = "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
 
-/// The one exception. It sends the passphrase as soon as all of it is there.
+/// The one exception for the passphrase page. It sends the passphrase as soon as all of it is there.
 priv const PASSPHRASE_SCRIPT: str = "
 const input = document.querySelector('[type=password]')
 input.addEventListener('input', () => {
   if ([...input.value].length == input.dataset.length) input.form.submit()
 })
+"
+
+/// Keeps the reader in place when a bookmark form redirects back to the list.
+priv const RETURN_SCRIPT: str = "
+const key = 'rssferatu.scroll'
+addEventListener('submit', (event) => {
+  if (event.target.matches('form[method=post][action=bookmarks]')) sessionStorage.setItem(key, scrollY)
+})
+const saved = sessionStorage.getItem(key)
+if (saved !== null) {
+  sessionStorage.removeItem(key)
+  if (location.hash.startsWith('#e')) {
+    history.replaceState(null, '', location.pathname + location.search)
+    scrollTo(0, +saved)
+  }
+}
 "
 
 /// A page of a list. The first page of the news also says what is wrong. Titles and addresses come from
@@ -76,7 +92,9 @@ priv fn list_page(page: Page, listing: Listing, news: News, bookmarks: bool) -> 
     html.raw("</main>\n<footer>\n")
     if last_answer(news.feeds) is .Some(at) { push_text(mut html, "Updated ${std.time.format_civil(here(at), "%e %b %Y, %H:%M").trim()}") }
     push_text(mut html, build_info())
-    html.raw("</footer>\n</body>\n</html>\n")
+    html.raw("</footer>\n")
+    if bookmarks { html.raw("<script>$RETURN_SCRIPT</script>\n") }
+    html.raw("</body>\n</html>\n")
     html.finish()
 }
 
@@ -95,6 +113,12 @@ priv fn passphrase_page(length: u64, trouble: str, wish: Wish) -> http.SafeHtml 
 /// Allows the script of the passphrase page, and only exactly that one.
 priv fn passphrase_policy() -> str {
     "$PAGE_POLICY; script-src 'sha256-${std.enc.base64_str(std.crypto.sha256(std.bytes.of_str(PASSPHRASE_SCRIPT)), .Standard)}'"
+}
+
+/// Allows the list's return script only where bookmarks are on.
+priv fn list_policy(bookmarks: bool) -> str {
+    if bookmarks { return "$PAGE_POLICY; script-src 'sha256-${std.enc.base64_str(std.crypto.sha256(std.bytes.of_str(RETURN_SCRIPT)), .Standard)}'" }
+    PAGE_POLICY
 }
 
 /// Everything up to the list. Only where there are bookmarks, there is a choice between two.
