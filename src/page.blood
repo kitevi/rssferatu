@@ -8,7 +8,7 @@ priv fn front_page() -> http.SafeHtml {
     page.raw("<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n")
     page.raw("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n")
     page.raw("<title>rssferatu</title>\n<style>\n$PAGE_STYLE</style>\n</head>\n<body>\n")
-    page.raw("<p>It's alive!</p>\n")
+    page.raw("<p>Auto-updated!</p>\n")
     page.elem("footer", [("class", "version")], build_info())
     page.raw("\n</body>\n</html>\n")
     page.finish()
