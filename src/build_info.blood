@@ -1,5 +1,5 @@
-// The release workflow (.github/workflows/release.yml) rewrites this file before it compiles.
-// These values mark a local build, which never updates itself.
+// The release workflow (.github/workflows/release.yml) and Makefile rewrite this file before
+// compiling. These values mark a bare local build, which never updates itself.
 namespace rssferatu
 
 priv const VERSION: str = "dev"

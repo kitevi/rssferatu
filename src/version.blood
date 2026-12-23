@@ -45,5 +45,6 @@ priv fn release_platform() -> Option<str> {
 /// One line naming this build, for `--version`, the startup log and the page footer.
 priv fn build_info() -> str {
     let platform = release_platform() ?? "unknown platform"
-    "rssferatu $VERSION (commit $COMMIT, committed $COMMIT_DATE, built $BUILD_DATE, $platform)"
+    let commit = if VERSION == "dev" { "last commit $COMMIT" } else { "commit $COMMIT" }
+    "rssferatu $VERSION ($commit, committed $COMMIT_DATE, built $BUILD_DATE, $platform)"
 }
