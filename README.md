@@ -25,7 +25,7 @@ tar -xzf rssferatu_*_linux_amd64.tar.gz
 
 Put your feeds in `rssferatu.opml` beside the binary. An export from another reader works. Plain `http://` addresses work too, but nothing protects what they send.
 
-The page lists titles, sources and dates, newest first and 100 at a time. No article text, no images, no scripts. Feeds go by their name in the list, except YouTube playlists called "Videos": those go by their channel.
+The page lists titles, sources, dates and times, newest first and 100 at a time, with a divider naming the time span every six hours. No article text, no images, no scripts. Feeds go by their name in the list, except YouTube playlists called "Videos": those go by their channel.
 
 The list is read again every 10 minutes, and each feed is asked for news every hour. Break the file and the last good list stays in use, while the page says what is wrong.
 
@@ -90,7 +90,7 @@ The news stays open to everyone who can reach the page. Making, seeing and remov
 
 You don't have to press Enter: the passphrase is sent as soon as it is complete, by the only script in here. For that, the page tells everyone how many characters it has, so don't choose a common word. After 10 wrong tries, nobody can try again until an hour after the first of them. Browsers that are already unlocked don't notice.
 
-Bookmarks stay until you remove them, whatever becomes of the entry, its feed or your filters. A removed one can be put back for ten minutes. They live in `rssferatu.sqlite`, so back it up.
+Bookmarks are listed oldest first, by when you made them, and stay until you remove them, whatever becomes of the entry, its feed or your filters. A removed one can be put back for ten minutes. They live in `rssferatu.sqlite`, so back it up.
 
 rssferatu only answers on the machine it runs on. If you put a proxy in front of it to read elsewhere, use one with `https://`, or others can read the passphrase on its way. If others have accounts on that machine, `chmod 700` the folder, because the passphrase and your bookmarks are in it.
 

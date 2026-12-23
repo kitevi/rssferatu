@@ -141,15 +141,15 @@ test "calls a feed by its current name, and YouTube's Videos playlists by their 
     }
 }
 
-test "keeps bookmarks whatever becomes of their entries, the newest first" {
+test "keeps bookmarks whatever becomes of their entries, the oldest first" {
     provide { std.sys.MemFs } {
         assert on_day(5, [feed_of("blog", [entry_of("c", 3), entry_of("b", 2), entry_of("a", 1)])])? == "c 3, b 2, a 1"
         for (id, second) in [(2i64, 1i64), (3, 2), (1, 3), (2, 4)] { set_bookmark(STORE, id, true, 5 * DAY + second)? }
-        assert on_shelf(.Bookmarks)? == "a 1, c 3, b 2"
+        assert on_shelf(.Bookmarks)? == "b 2, c 3, a 1"
         // Even when the list no longer has the feed.
         for day in [6i64, 500] {
             assert on_day(day, [])? == ""
-            assert on_shelf(.Bookmarks)? == "a 1, c 3, b 2"
+            assert on_shelf(.Bookmarks)? == "b 2, c 3, a 1"
         }
     }
 }
@@ -181,17 +181,17 @@ test "lets a removed bookmark be put back in its place for ten minutes" {
         keep(STORE, mut feeds, true, 0)?
         set_bookmark(STORE, 1, true, 1)?
         set_bookmark(STORE, 2, true, 2)?
-        assert stars()? == "b ★, a ★"
+        assert stars()? == "a ★, b ★"
         set_bookmark(STORE, 1, false, 1_000)?
         keep(STORE, mut feeds, true, 1_600)?
-        assert stars()? == "b ★, a ☆"
+        assert stars()? == "a ☆, b ★"
         set_bookmark(STORE, 1, true, 1_600)?
-        assert stars()? == "b ★, a ★"
+        assert stars()? == "a ★, b ★"
         set_bookmark(STORE, 1, false, 2_000)?
         keep(STORE, mut feeds, true, 2_601)?
         assert stars()? == "b ★"
         set_bookmark(STORE, 1, true, 2_601)?
-        assert stars()? == "a ★, b ★"
+        assert stars()? == "b ★, a ★"
     }
 }
 
@@ -204,11 +204,29 @@ test "pages through entries of the same second without gaps or repeats" {
         // What arrives in between does not move the older ones.
         feeds[0].fresh = .Some([entry_of("later", 3)])
         keep(STORE, mut feeds, true, 0)?
-        let second = list(STORE, Page { shelf: .News, from: first.older })?
-        assert second.older is .None
+        let second = list(STORE, Page { shelf: .News, from: first.next })?
+        assert second.next is .None
         let titles = [row.title.clone() for row in first.rows]
         for row in second.rows { titles.push(row.title.clone()) }
         assert titles == ["$n" for n in 0..200]
+    }
+}
+
+test "pages through bookmarks from the oldest first" {
+    provide { std.sys.MemFs } {
+        let feeds: Vec<Feed> = [feed_of("blog", [entry_of("$n", 3) for n in 0..150])]
+        keep(STORE, mut feeds, true, 0)?
+        for n in 1..=150 {
+            let id = n.to_i64()
+            set_bookmark(STORE, id, true, 1_000 + id)?
+        }
+        let first = list(STORE, Page { shelf: .Bookmarks })?
+        assert first.rows.len() == 100
+        assert first.rows[0].id == 1 && first.rows[99].id == 100
+        let second = list(STORE, Page { shelf: .Bookmarks, from: first.next })?
+        assert second.next is .None
+        assert second.rows.len() == 50
+        assert second.rows[0].id == 101 && second.rows[49].id == 150
     }
 }
 

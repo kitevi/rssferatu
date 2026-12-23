@@ -1,10 +1,16 @@
 namespace rssferatu
 
+/// The news is divided into these many hours, starting at local midnight, so the dividers fall at
+/// 00:00, 06:00, 12:00 and 18:00 wherever the reader is.
+priv const STRETCH_HOURS: u64 = 6
+
 /// No colors of our own: the browser's follow the reader's light, dark or high-contrast choice, and
 /// its color for visited links marks what has been read.
 priv const PAGE_STYLE: str = ":root { color-scheme: light dark; font: 1rem/1.5 system-ui, sans-serif; }
 body { max-width: 40rem; margin: 0 auto; padding: 1rem; }
 h2 { font-size: 1.25rem; }
+h2.when { display: flex; align-items: center; gap: .75rem; margin: 1.5rem 0 .25rem; font-size: .875rem; letter-spacing: .02em; text-align: center; }
+h2.when::before, h2.when::after { content: ''; flex: 1; border-top: 2px solid currentColor; }
 nav a { display: inline-block; padding: .75rem 1.5rem .75rem 0; }
 [aria-current] { font-weight: bold; }
 ul { list-style: none; margin: 0; padding: 0; }
@@ -47,13 +53,14 @@ priv fn list_page(page: Page, listing: Listing, news: News, bookmarks: bool) -> 
     if first && page.shelf == .Bookmarks && listing.rows.is_empty() { push_text(mut html, "No bookmarks yet. The ☆ beside an entry makes one.") }
     if !listing.rows.is_empty() {
         if bookmarks { begin_form(mut html, page) }
-        push_rows(mut html, listing.rows, bookmarks)
+        if page.shelf == .News { push_news_rows(mut html, listing.rows, bookmarks) } else { push_rows(mut html, listing.rows, bookmarks) }
         if bookmarks { html.raw("</form>\n") }
     }
-    if !first || listing.older is .Some(_) {
+    if !first || listing.next is .Some(_) {
         html.raw("<nav aria-label=\"Pages\">")
-        if !first { html.elem("a", [("href", page_address(Page { shelf: page.shelf }))], "Newest") }
-        if listing.older is .Some(_) { html.elem("a", [("href", page_address(Page { shelf: page.shelf, from: listing.older }))], "Older") }
+        let (back, forward) = match page.shelf { .News => ("Newest", "Older"), .Bookmarks => ("Oldest", "Newer") }
+        if !first { html.elem("a", [("href", page_address(Page { shelf: page.shelf }))], back) }
+        if listing.next is .Some(_) { html.elem("a", [("href", page_address(Page { shelf: page.shelf, from: listing.next }))], forward) }
         html.raw("</nav>\n")
     }
     if !failing.is_empty() {
@@ -124,27 +131,61 @@ priv fn push_text(mut html: http.HtmlBuf, text: str) {
     html.raw("\n")
 }
 
+// Safari stops calling a list without bullets a list, unless it is told.
 priv fn push_rows(mut html: http.HtmlBuf, rows: Vec<Row>, bookmarks: bool) needs { std.sys.Clock } {
-    // Safari stops calling a list without bullets a list, unless it is told.
     html.raw("<ul role=\"list\">\n")
-    for row in rows {
-        html.raw("<li id=\"e${row.id}\">")
-        match row.link {
-            .Some(url) => html.elem("a", [("href", url.clone()), ("target", "_blank"), ("rel", "noopener")], row.title),
-            .None => html.elem("span", [], row.title),
-        }
-        html.raw("<p>")
-        html.text(row.source)
-        html.raw(", ")
-        html.elem("time", [("datetime", std.time.format_rfc3339(row.date))], std.time.format_civil(here(row.date), "%e %b %Y").trim())
-        html.raw("</p>")
-        if bookmarks {
-            let (name, star) = if row.bookmarked { ("remove", "★") } else { ("add", "☆") }
-            html.elem("button", [("name", name), ("value", "${row.id}"), ("aria-label", "Bookmark: ${row.title}"), ("aria-pressed", "${row.bookmarked}")], star)
-        }
-        html.raw("</li>\n")
-    }
+    for row in rows { push_row(mut html, row, bookmarks, false) }
     html.raw("</ul>\n")
+}
+
+/// The news, cut at each six-hour stretch and headed with the stretch's time span.
+priv fn push_news_rows(mut html: http.HtmlBuf, rows: Vec<Row>, bookmarks: bool) needs { std.sys.Clock } {
+    let last = ""
+    for row in rows {
+        let (start, label) = stretch_of(row.date)
+        if start != last {
+            if !last.is_empty() { html.raw("</ul>\n") }
+            html.raw("<h2 class=\"when\">")
+            html.elem("time", [("datetime", start.clone())], label)
+            html.raw("</h2>\n<ul role=\"list\">\n")
+            last = start
+        }
+        push_row(mut html, row, bookmarks, true)
+    }
+    if !last.is_empty() { html.raw("</ul>\n") }
+}
+
+/// The stretch that `at` belongs to: its local starting instant and the label for its heading.
+priv fn stretch_of(at: std.time.Timestamp) -> (str, str) needs { std.sys.Clock } {
+    let local = here(at)
+    let hour = hour_of(local) / STRETCH_HOURS * STRETCH_HOURS
+    let start = "${std.time.format_civil(local, "%Y-%m-%d")}T${two(hour)}:00"
+    let label = "${std.time.format_civil(local, "%e %b %Y").trim()}, ${two(hour)}:00–${two(hour + STRETCH_HOURS)}:00"
+    (start, label)
+}
+
+/// The local hour as a number. The formatter always gives two digits; zero is a safe fallback.
+priv fn hour_of(local: std.time.DateTime) -> u64 {
+    std.num.parse_u64(std.time.format_civil(local, "%H")) ?? 0
+}
+
+priv fn push_row(mut html: http.HtmlBuf, row: Row, bookmarks: bool, with_time: bool) needs { std.sys.Clock } {
+    html.raw("<li id=\"e${row.id}\">")
+    match row.link {
+        .Some(url) => html.elem("a", [("href", url.clone()), ("target", "_blank"), ("rel", "noopener")], row.title),
+        .None => html.elem("span", [], row.title),
+    }
+    html.raw("<p>")
+    html.text(row.source)
+    html.raw(", ")
+    let format = if with_time { "%e %b %Y, %H:%M" } else { "%e %b %Y" }
+    html.elem("time", [("datetime", std.time.format_rfc3339(row.date))], std.time.format_civil(here(row.date), format).trim())
+    html.raw("</p>")
+    if bookmarks {
+        let (name, star) = if row.bookmarked { ("remove", "★") } else { ("add", "☆") }
+        html.elem("button", [("name", name), ("value", "${row.id}"), ("aria-label", "Bookmark: ${row.title}"), ("aria-pressed", "${row.bookmarked}")], star)
+    }
+    html.raw("</li>\n")
 }
 
 /// What the list calls `feed`. YouTube calls every channel's playlist of its own videos "Videos", so

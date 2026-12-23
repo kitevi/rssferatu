@@ -29,7 +29,7 @@ test "without a passphrase, there is only news" {
             assert news.header("Content-Security-Policy") == .Some(PAGE_POLICY)
             let page = text_of(news)
             // Without an address of its own, an entry leads to its feed's site.
-            assert page.contains("<main>\n<ul role=\"list\">\n<li id=\"e2\"><a href=\"https://blog/\"")
+            assert page.contains("<li id=\"e2\"><a href=\"https://blog/\"")
             assert !page.contains("<nav") && !page.contains("<form") && !page.contains("<button")
             for (method, path, status) in [(http.Method.Get, "/favicon.ico", 404u16), (.Post, "/", 405), (.Get, "/bookmarks", 404), (.Post, "/bookmarks", 404)] {
                 assert http.call(method, path).status == status
@@ -59,7 +59,7 @@ test "asks for the passphrase once, and then does what it was needed for" {
             let right = send("", "shelf=news&before=259200.9&add=2&$TYPED")
             assert right.status == 303
             assert right.header("Location") == .Some("./?before=259200.9#e2")
-            assert stars()? == "b ★, a ★"
+            assert stars()? == "a ★, b ★"
 
             let cookie = cookie_from(right)
             assert text_of(http.call(.Get, "/", cookie)).contains("★")
@@ -67,7 +67,7 @@ test "asks for the passphrase once, and then does what it was needed for" {
             let removed = send(cookie, "shelf=bookmarks&remove=2")
             assert removed.status == 303
             assert removed.header("Location") == .Some("bookmarks#e2")
-            assert stars()? == "b ☆, a ★"
+            assert stars()? == "a ★, b ☆"
             // Just opening the bookmarks needs it too.
             let opened = send("", "shelf=bookmarks&$TYPED")
             assert opened.status == 303

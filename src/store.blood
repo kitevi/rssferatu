@@ -43,7 +43,7 @@ priv const WRITE_ENTRY: str = "INSERT INTO entries (id, feed, guid, source, titl
 @derive(Copy, Eq, Show)
 priv enum Shelf { News, Bookmarks }
 
-/// Where a page begins: below the entry `id`, which stands at the time `at` in its list.
+/// Where a page continues: past the entry `id`, which stands at the time `at` in its list.
 @derive(Copy, Eq, Show)
 priv struct Place { at: i64, id: i64 }
 
@@ -53,7 +53,7 @@ priv struct Row { id: i64, title: str, link: Option<str>, source: str, date: std
 
 /// A page of a list, and where the next one begins if there is more.
 @derive(Eq, Show)
-priv struct Listing { rows: Vec<Row> = [], older: Option<Place> = .None }
+priv struct Listing { rows: Vec<Row> = [], next: Option<Place> = .None }
 
 /// Makes sure that there is a database at `path`, and gives the secret in it, which is `random` if it has
 /// none yet.
@@ -178,19 +178,23 @@ priv fn set_bookmark(path: str, id: i64, bookmarked: bool, now: i64) needs { std
     let _ = db.exec_params("UPDATE entries SET $change WHERE id = ?1", [.Int(id), .Int(now)])?
 }
 
-/// What `page` shows, newest first.
+/// What `page` shows: the news newest first, the bookmarks oldest first.
 priv fn list(path: str, page: Page) -> Listing needs { std.sys.Fs } fails { bsqlite.Error } {
     let db = bsqlite.Database.open(path)?
     defer bsqlite.Database.close(move db)
     let (time, on_shelf) = match page.shelf { .News => ("date", "shown = 1"), .Bookmarks => ("bookmarked", "bookmarked IS NOT NULL") }
-    let top = page.from ?? Place { at: std.i64.MAX, id: 0 }
+    let (top, before, order) = if page.shelf == .Bookmarks {
+        (page.from ?? Place { at: std.i64.MIN, id: 0 }, ">", "ASC")
+    } else {
+        (page.from ?? Place { at: std.i64.MAX, id: 0 }, "<", "DESC")
+    }
     let found = db.query_params("SELECT id, title, link, source, date, bookmarked IS NOT NULL AND removed IS NULL, $time FROM entries
-        WHERE $on_shelf AND ($time < ?1 OR $time = ?1 AND id < ?2) ORDER BY $time DESC, id DESC LIMIT ${PAGE_ROWS + 1}", [.Int(top.at), .Int(top.id)])?.rows
+        WHERE $on_shelf AND ($time $before ?1 OR $time = ?1 AND id $before ?2) ORDER BY $time $order, id $order LIMIT ${PAGE_ROWS + 1}", [.Int(top.at), .Int(top.id)])?.rows
     let listing = Listing {}
     if found.len() > PAGE_ROWS {
         found.truncate(PAGE_ROWS)
         let last = found[PAGE_ROWS - 1].clone()
-        listing.older = .Some(Place { at: last.vals[6].as_i64() ?? 0, id: last.vals[0].as_i64() ?? 0 })
+        listing.next = .Some(Place { at: last.vals[6].as_i64() ?? 0, id: last.vals[0].as_i64() ?? 0 })
     }
     for row in found {
         let date = time_in(row, 4) ?? continue
