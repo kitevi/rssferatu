@@ -31,6 +31,11 @@ test "remembers across restarts when an undated entry turned up" {
         assert on_day(path, 2, ["2", "1"])? == [2, -1]
         assert on_day(path, 3, ["3", "2", "1"])? == [3, 2, -1]
         assert on_day(path, 9, ["3", "2", "1"])? == [3, 2, -1]
+        // Nor does it matter where a feed is fetched from.
+        let elsewhere = manga(["3", "2", "1"])
+        elsewhere[0].source.rewritten = .Some("http://manga:8080/feed")
+        date_by_first_sight(mut elsewhere, path, std.time.Timestamp { ns: 10 * DAY * 1_000_000_000 })?
+        assert days_seen(elsewhere) == [3, 2, -1]
         assert std.sys.Fs.list(dir.path())?.len() == 1
     }
 }

@@ -28,10 +28,11 @@ priv struct News {
     notices: Vec<str> = [],
 }
 
-/// Where the feed list and the first-seen dates are, how often to read the list, and how often to ask
-/// each feed for news.
+/// Where the feed list, the settings and the first-seen dates are, how often to read the first two,
+/// and how often to ask each feed for news.
 priv struct ReadingPlan {
     list: Option<str>,
+    settings: Option<str>,
     dates: Option<str>,
     list_every: std.time.Duration,
     feeds_every: std.time.Duration,
@@ -41,6 +42,7 @@ priv struct ReadingPlan {
 priv fn reading_plan() -> ReadingPlan needs { std.sys.Process } {
     ReadingPlan {
         list: path_beside_program(OPML_FILE),
+        settings: path_beside_program(SETTINGS_FILE),
         dates: path_beside_program(DATES_FILE),
         list_every: std.time.seconds(600),
         feeds_every: std.time.seconds(3_600),
@@ -60,17 +62,19 @@ priv fn keep_reading(plan: ReadingPlan, page: std.sync.Shared<std.sync.Mutex<htt
     }
 }
 
-/// Reads the list again, asks every feed that is due, and dates the entries that need it. An
-/// unusable list leaves the last good one in place.
+/// Reads the list and its rewrites again, asks every feed that is due, and dates the entries that
+/// need it. When one of the two files is unusable, the last good list stays in place.
 priv fn read_round(mut news: News, plan: ReadingPlan)
     needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } {
     let notices: Vec<str> = []
     try {
+        let rewrites = load_settings(plan.settings)?.rewrites
         let sources = load_sources(plan.list)?
+        for i in 0..sources.len() { sources[i].rewritten = rewrite(sources[i].url, rewrites) }
         if sources.is_empty() { notices.push("$OPML_FILE lists no feeds.") }
         news.feeds = follow(sources, news.feeds)
     } catch {
-        OpmlError { reason } => notices.push("$reason. It is read again every 10 minutes."),
+        OpmlError { reason } | SettingsError { reason } => notices.push("$reason. It is read again every 10 minutes."),
     }
     let now = std.sys.Clock.wall()
     ask_due(mut news.feeds, now, plan.feeds_every)
@@ -115,14 +119,16 @@ priv fn load_sources(path: Option<str>) -> Vec<Source> needs { std.sys.Fs } fail
     }
 }
 
-/// The feeds of `sources`, each with what is already known about its address. A feed whose rules have
-/// changed starts afresh, because they are applied to its entries when it is read.
+/// The feeds of `sources`, each with what is already known about its address. A feed starts afresh when
+/// its rules change, because they are applied to its entries when it is read, or when it is to be
+/// fetched from elsewhere.
 priv fn follow(sources: Vec<Source>, known: Vec<Feed>) -> Vec<Feed> {
     let feeds: Vec<Feed> = []
     for source in sources {
         let feed = Feed { source: source.clone() }
         for old in known {
-            if old.source.url == source.url && old.source.rules == source.rules { feed = Feed { source: source.clone(), ..old.clone() } }
+            let same = old.source.url == source.url && old.source.rewritten == source.rewritten && old.source.rules == source.rules
+            if same { feed = Feed { source: source.clone(), ..old.clone() } }
         }
         feeds.push(move feed)
     }
@@ -174,7 +180,7 @@ priv fn ask(feed: Feed, now: std.time.Timestamp) -> Feed needs { http.Client } {
 /// A request for `feed` that names the copy already here, so that a server with nothing new can say
 /// so instead of sending it all again.
 priv fn request_for(feed: Feed) -> http.ClientRequest fails { http.InvalidHeader } {
-    let request = http.ClientRequest.get(feed.source.url)
+    let request = http.ClientRequest.get(feed.source.rewritten ?? feed.source.url.clone())
         .with_max_response_bytes(MAX_FEED_BYTES)
         .with_timeout(http.ClientTimeout { total_ms: FETCH_TIMEOUT_MS, ..http.ClientTimeout.default() })
     if feed.etag is .Some(etag) { request = request.with_header("If-None-Match", etag)? }

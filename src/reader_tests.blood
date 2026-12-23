@@ -1,11 +1,12 @@
 namespace rssferatu
 
 priv const LIST: str = "/rssferatu.opml"
+priv const SETTINGS: str = "/rssferatu.toml"
 priv const A: str = "https://a/feed"
 priv const B: str = "https://b/feed"
 
 priv fn test_plan() -> ReadingPlan {
-    ReadingPlan { list: .Some(LIST), dates: .None, list_every: std.time.millis(1), feeds_every: std.time.seconds(3_600) }
+    ReadingPlan { list: .Some(LIST), settings: .Some(SETTINGS), dates: .None, list_every: std.time.millis(1), feeds_every: std.time.seconds(3_600) }
 }
 
 priv fn write_list(urls: Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
@@ -83,6 +84,38 @@ test "applies a feed's rules, and asks it again as soon as they change" {
             assert http.ClientStubCtrl.request_count() == requests
         }
         // A server told of the copy could answer that nothing is new.
+        for sent in http.ClientStubCtrl.requests() { assert sent.headers.get("If-None-Match") is .None }
+    }
+}
+
+test "fetches from the rewritten address, and asks there as soon as the rewrite changes" {
+    provide {
+        http.Client.Stub(http.ClientStubConfig.empty()), std.sys.MemFs, std.sys.Clock.Test,
+        std.sys.Stdio.Capture, std.tasks.PoolTasks,
+    } {
+        write_list([A])?
+        for url in [A, "http://a:1/feed", "http://b/a/feed"] {
+            let headers = http.ClientHeaders.new()
+            headers.set("ETag", "\"one\"")?
+            http.ClientStubCtrl.add_route(http.StubRoute.ok(.Get, .Url { url: url.clone() }, 200, move headers, std.bytes.of_str(rss([url.clone()]))))
+        }
+        let news = News {}
+        for (settings, asked, notice, requests) in [
+            ("[rewrite]\n\"https://a/\" = \"http://a:1/\"", "http://a:1/feed", "", 1u64),
+            ("[rewrite]\n\"https://a/\" = \"http://a:1/\"\n\"https://b/\" = \"http://b/\"", "http://a:1/feed", "", 1),
+            ("[rewrite]\n\"https://\" = \"http://b/\"", "http://b/a/feed", "", 2),
+            // The last good list stays, and so do its rewrites.
+            ("rewrite = 1", "http://b/a/feed", "/rssferatu.toml: rewrite must be a table of addresses. It is read again every 10 minutes.", 2),
+            ("", A, "", 3),
+        ] {
+            std.sys.Fs.write(SETTINGS, std.bytes.of_str(settings))?
+            read_round(mut news, test_plan())
+            assert titles(news.feeds[0])[0] == asked
+            assert news.feeds[0].source.url == A
+            assert std.text.join(news.notices, "") == notice
+            assert http.ClientStubCtrl.request_count() == requests
+        }
+        // What one server calls its copy means nothing to another.
         for sent in http.ClientStubCtrl.requests() { assert sent.headers.get("If-None-Match") is .None }
     }
 }

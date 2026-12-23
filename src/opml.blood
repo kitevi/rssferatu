@@ -5,7 +5,15 @@ priv const MAX_OPML_BYTES: u64 = 4_194_304
 
 /// A feed listed in `rssferatu.opml`. `site` is the page it belongs to, when the list names one.
 @derive(Eq, Show)
-priv struct Source { title: str, url: str, site: Option<str>, rules: Rules = Rules {} }
+priv struct Source {
+    title: str,
+    url: str,
+    site: Option<str>,
+    rules: Rules = Rules {},
+    /// Where to fetch it from instead, when `rssferatu.toml` rewrites its address. `url` still tells
+    /// which feed it is, so that a rewrite can come and go.
+    rewritten: Option<str> = .None,
+}
 
 /// Why `rssferatu.opml` could not be used.
 @derive(Eq, Show)

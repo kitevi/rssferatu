@@ -77,14 +77,21 @@ Patterns follow the same [RE2 syntax], except for these:
 
 ## Configure
 
-Drop `rssferatu.toml` beside the binary. Both settings are optional:
+Drop `rssferatu.toml` beside the binary. Everything in it is optional:
 
 ```toml
 port = 8080         # 1-65535
 self_update = true
+
+[rewrite]
+"https://example.com/" = "http://example.com:8080/"
 ```
 
 Unknown settings are an error. Opinions are strict here.
+
+`[rewrite]` fetches feeds from somewhere else than `rssferatu.opml` says: where an address starts with the left side, the right side takes its place. If several match, the longest wins. The list itself stays as it is, so you can drop in a fresh export at any time. Changes apply when the list is read again. The new address has to be a public one: Blood refuses private ones such as `127.0.0.1`.
+
+The main use is for servers that Blood cannot talk to yet, because its `https://` only does TLS 1.3 with X25519 or P-256 keys. Their feeds are listed as not loading, with `tls handshake` in the reason. If such a server also answers over plain `http://`, without sending you back to `https://`, fetch its feeds that way until Blood catches up. Anyone on the way can read those requests, so don't do it for addresses with a password or key in them.
 
 ## Self-update
 

@@ -6,11 +6,17 @@ priv const DEFAULT_PORT: u16 = 8080
 priv const DEFAULT_SELF_UPDATE: bool = true
 
 /// The values read from `rssferatu.toml`. A missing file means the defaults.
-@derive(Copy, Eq, Show)
+@derive(Eq, Show)
 priv struct Settings {
     port: u16,
     self_update: bool,
+    /// The longest `from` first, so that the closest match wins.
+    rewrites: Vec<Rewrite> = [],
 }
+
+/// Feeds whose address starts with `from` are fetched from `to` instead.
+@derive(Eq, Show)
+priv struct Rewrite { from: str, to: str }
 
 /// Why `rssferatu.toml` could not be used.
 @derive(Eq, Show)
@@ -71,6 +77,7 @@ priv fn parse_settings(path: str, text: str) -> Settings fails { SettingsError }
     }
     let port: u16 = DEFAULT_PORT
     let self_update: bool = DEFAULT_SELF_UPDATE
+    let rewrites: Vec<Rewrite> = []
     for entry in move entries {
         let toml.Entry { key, value } = move entry
         if key == "port" {
@@ -88,11 +95,41 @@ priv fn parse_settings(path: str, text: str) -> Settings fails { SettingsError }
                 toml.Value.Bool { v } => { self_update = v },
                 _ => fail SettingsError { reason: "$path: self_update must be true or false" },
             }
+        } else if key == "rewrite" {
+            rewrites = read_rewrites(path, move value)?
         } else {
             fail SettingsError { reason: "$path: unknown setting $key" }
         }
     }
-    Settings { port, self_update }
+    Settings { port, self_update, rewrites }
+}
+
+priv fn read_rewrites(path: str, move value: toml.Value) -> Vec<Rewrite> fails { SettingsError } {
+    let entries = match move value {
+        toml.Value.Table { entries } => entries,
+        _ => fail SettingsError { reason: "$path: rewrite must be a table of addresses" },
+    }
+    let rewrites: Vec<Rewrite> = []
+    for entry in move entries {
+        let toml.Entry { key, value: replacement } = move entry
+        let text = match move replacement { toml.Value.Str { v } => v, _ => "" }
+        if web_address(key) is .Some(from) && web_address(text) is .Some(to) {
+            rewrites.push(Rewrite { from, to })
+        } else {
+            fail SettingsError { reason: "$path: rewrite \"$key\": it and its replacement must be addresses that start with https:// or http://" }
+        }
+    }
+    rewrites.sort_by_key(|r| -r.from.len().to_i64())
+    rewrites
+}
+
+/// Where to fetch `url` from instead, or `.None` when no rewrite is about it.
+priv fn rewrite(url: str, rewrites: Vec<Rewrite>) -> Option<str> {
+    for Rewrite { from, to } in rewrites {
+        let rest = url.strip_prefix(from) ?? continue
+        return .Some("$to$rest")
+    }
+    .None
 }
 
 /// The built-in settings, used when the program has no directory or no file.

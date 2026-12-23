@@ -33,6 +33,20 @@ test "settings left out keep sensible defaults" {
     }
 }
 
+test "rewrites the start of an address, by the closest match" {
+    let settings = parse_settings("t", "[rewrite]\n\"https://a/\" = \"http://a:1/\"\n\"https://a/b/\" = \"https://c/\"\n\"https://a\" = \"https://d\"")?
+    for (url, expected) in [
+        ("https://a/feed?x=1", "http://a:1/feed?x=1"),
+        ("https://a/b/feed", "https://c/feed"),
+        ("https://a.b/feed", "https://d.b/feed"),
+        ("http://a/feed", "left alone"),
+        ("https://b/?from=https://a/", "left alone"),
+    ] {
+        assert (rewrite(url, settings.rewrites) ?? "left alone") == expected
+    }
+    assert parse_settings("t", "port = 1")?.rewrites.is_empty()
+}
+
 test "rejects invalid settings" {
     provide { std.sys.MemFs } {
         for text in [
@@ -42,6 +56,11 @@ test "rejects invalid settings" {
             "port = \"8080\"",
             "self_update = \"false\"",
             "unknown = 1",
+            "rewrite = \"https://a/\"",
+            "[rewrite]\na.example = \"https://b/\"",
+            "[rewrite]\n\"a.example\" = \"https://b/\"",
+            "[rewrite]\n\"https://a/\" = \"b.example\"",
+            "[rewrite]\n\"https://a/\" = 1",
         ] {
             std.sys.Fs.write("/rssferatu.toml", std.bytes.of_str(text))?
             let refused = try { Config.at(.Some("/rssferatu.toml"))?; false } catch { SettingsError { .. } => true }
