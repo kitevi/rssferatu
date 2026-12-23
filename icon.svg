@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" role="img" aria-labelledby="title desc">
+  <title id="title">rssferatu</title>
+  <desc id="desc">A bat silhouetted against a blood moon, with an RSS symbol</desc>
+  <defs>
+    <linearGradient id="night" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#2d1426"/>
+      <stop offset="1" stop-color="#0f0712"/>
+    </linearGradient>
+    <radialGradient id="moon" cx="0.35" cy="0.3" r="0.85">
+      <stop offset="0" stop-color="#ff6b78"/>
+      <stop offset="0.5" stop-color="#cf1b33"/>
+      <stop offset="1" stop-color="#75091b"/>
+    </radialGradient>
+  </defs>
+
+  <rect width="256" height="256" rx="52" fill="url(#night)"/>
+  <rect x="6" y="6" width="244" height="244" rx="46" fill="none" stroke="#6b1d2e" stroke-width="2"/>
+
+  <circle cx="128" cy="94" r="64" fill="url(#moon)"/>
+  <circle cx="128" cy="94" r="64" fill="none" stroke="#ff8a95" stroke-opacity="0.25" stroke-width="2"/>
+
+  <g fill="#0f060c">
+    <path d="M118 94 C96 78 50 62 10 70 Q20 100 40 122 Q52 116 58 108 Q64 130 76 146 Q88 132 92 124 Q100 136 108 152 Q116 144 120 132 Z"/>
+    <path d="M138 94 C160 78 206 62 246 70 Q236 100 216 122 Q204 116 198 108 Q192 130 180 146 Q168 132 164 124 Q156 136 148 152 Q140 144 136 132 Z"/>
+    <path d="M128 54 L118 38 L123 58 C116 64 112 74 112 86 C112 104 118 118 128 130 C138 118 144 104 144 86 C144 74 140 64 133 58 L138 38 Z"/>
+  </g>
+
+  <g fill="#ff4d5e">
+    <ellipse cx="121" cy="82" rx="4" ry="2.2" transform="rotate(-18 121 82)"/>
+    <ellipse cx="135" cy="82" rx="4" ry="2.2" transform="rotate(18 135 82)"/>
+  </g>
+
+  <g fill="#fff3e0">
+    <path d="M123 102 L127 102 L125 111 Z"/>
+    <path d="M129 102 L133 102 L131 111 Z"/>
+  </g>
+
+  <g fill="none" stroke="#f6e7d8" stroke-width="10" stroke-linecap="round">
+    <path d="M48 166 A46 46 0 0 1 94 212"/>
+    <path d="M48 188 A24 24 0 0 1 72 212"/>
+  </g>
+  <circle cx="48" cy="212" r="10" fill="#f6e7d8"/>
+</svg>
