@@ -47,11 +47,13 @@ priv fn reading_plan() -> ReadingPlan needs { std.sys.Process } {
     }
 }
 
-/// Keeps `state` up to date until the surrounding scope is cancelled.
-priv fn keep_reading(plan: ReadingPlan, state: std.sync.Shared<std.sync.Mutex<State>>)
+/// Keeps `state` up to date until the surrounding scope is cancelled. Calls `after_round` after
+/// each round updates `state`, so callers can wait for progress without sleeping.
+priv fn keep_reading(plan: ReadingPlan, state: std.sync.Shared<std.sync.Mutex<State>>, after_round: || -> ())
     needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } {
     loop {
         read_round(plan, state)
+        after_round()
         if std.tasks.scope_cancelled() { return }
         try { std.tasks.sleep(plan.list_every)? } catch { std.tasks.Cancelled {} => return }
     }

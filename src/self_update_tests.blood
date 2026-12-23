@@ -227,7 +227,7 @@ test "the monitor installs one update and stops" {
     } {
         std.sys.Fs.write("/app", std.bytes.of_str("old program"))?
         let installed = std.sync.Atomic.new(false)
-        keep_updated(plan_for("/app"), installed)
+        keep_updated(plan_for("/app"), installed, { => () })
         assert installed.load(.Acquire)
         assert http.ClientStubCtrl.request_count() == 3
         assert std.sys.Fs.read_text("/app")? == "new program"
@@ -242,12 +242,16 @@ test "the monitor keeps checking until it is cancelled" {
         std.sys.Stdio.Capture, std.tasks.PoolTasks,
     } {
         let installed = std.sync.Atomic.new(false)
+        let rounds = std.sync.Semaphore.new(0u64)
         scope {
-            let monitor = fork { keep_updated(plan_for("/app"), installed) }
+            let monitor = fork { keep_updated(plan_for("/app"), installed, { => rounds.release(1u64) }) }
             defer std.tasks.Task.cancel(move monitor)
-            while http.ClientStubCtrl.request_count() < 3 { std.tasks.sleep(std.time.millis(1))? }
+            for _ in 0..3u64 { assert rounds.acquire_timeout(1u64, std.time.seconds(5)) }
+            assert http.ClientStubCtrl.request_count() >= 3
             http.ClientStubCtrl.add_route(reply(RELEASES_URL, 200, std.bytes.of_str("[]")))
-            while !std.sys.Stdio.Capture.stderr_text()?.contains("no installable release") { std.tasks.sleep(std.time.millis(1))? }
+            while !std.sys.Stdio.Capture.stderr_text()?.contains("no installable release") {
+                assert rounds.acquire_timeout(1u64, std.time.seconds(5))
+            }
         }
         assert !installed.load(.Acquire)
     }
@@ -268,11 +272,14 @@ test "the monitor gives up on a check that takes too long and tries again" {
         std.sys.Stdio.Capture, std.tasks.PoolTasks,
     } {
         let installed = std.sync.Atomic.new(false)
+        let rounds = std.sync.Semaphore.new(0u64)
         let plan = UpdatePlan { timeout: std.time.millis(5), ..plan_for("/app") }
         scope {
-            let monitor = fork { keep_updated(plan, installed) }
+            let monitor = fork { keep_updated(plan, installed, { => rounds.release(1u64) }) }
             defer std.tasks.Task.cancel(move monitor)
-            while std.sys.Stdio.Capture.stderr_text()?.split("took too long").len() < 3 { std.tasks.sleep(std.time.millis(1))? }
+            while std.sys.Stdio.Capture.stderr_text()?.split("took too long").len() < 3 {
+                assert rounds.acquire_timeout(1u64, std.time.seconds(5))
+            }
         }
     }
 }
@@ -321,15 +328,19 @@ test "does not check for updates while settings turn self_update off" {
         std.sys.Fs.write("/rssferatu.toml", std.bytes.of_str("self_update = false\n"))?
         let installed = std.sync.Atomic.new(false)
         let config = Config.at(.Some("/rssferatu.toml"))?
+        let rounds = std.sync.Semaphore.new(0u64)
         let plan = UpdatePlan { config, initial_self_update: false, ..plan_for("/app") }
         scope {
-            let monitor = fork { keep_updated(plan, installed) }
+            let monitor = fork { keep_updated(plan, installed, { => rounds.release(1u64) }) }
             defer std.tasks.Task.cancel(move monitor)
-            std.tasks.sleep(std.time.millis(10))?
+            assert rounds.acquire_timeout(1u64, std.time.seconds(5))
+            assert rounds.acquire_timeout(1u64, std.time.seconds(5))
             assert http.ClientStubCtrl.request_count() == 0
             assert !installed.load(.Acquire)
             std.sys.Fs.write("/rssferatu.toml", std.bytes.of_str("self_update = true\n"))?
-            while !installed.load(.Acquire) { std.tasks.sleep(std.time.millis(1))? }
+            while !installed.load(.Acquire) {
+                assert rounds.acquire_timeout(1u64, std.time.seconds(5))
+            }
             assert http.ClientStubCtrl.request_count() == 3
         }
     }

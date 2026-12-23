@@ -207,13 +207,21 @@ priv fn update_plan(current: str, options: Options, move config: Config) -> Opti
     })
 }
 
+/// Runs one update check under the plan's deadline.
+priv fn timed_find_update(current: str, plan: UpdatePlan) -> Finding
+    needs { http.Client, std.tasks.Tasks } fails { UpdateError, std.tasks.Timeout } {
+    with_timeout(plan.timeout) { find_update(current, plan.platform, plan.token)? }
+}
+
 /// Looks for a newer release at once and then every `plan.interval`. Stops after installing one and
-/// setting `installed`, or when the surrounding scope is cancelled.
-priv fn keep_updated(plan: UpdatePlan, installed: std.sync.Atomic<bool>)
+/// setting `installed`, or when the surrounding scope is cancelled. Calls `after_round` once each
+/// time a pass through the loop ends, so callers can wait for progress without sleeping.
+priv fn keep_updated(plan: UpdatePlan, installed: std.sync.Atomic<bool>, after_round: || -> ())
     needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } {
     let current = plan.current.clone()
     let enabled = plan.initial_self_update
     let announced = plan.initial_self_update
+    let done = false
     loop {
         enabled = plan.config.update_enabled(plan.self_update_override, enabled)
         if enabled != announced {
@@ -226,7 +234,7 @@ priv fn keep_updated(plan: UpdatePlan, installed: std.sync.Atomic<bool>)
         }
         if enabled {
             try {
-                let found = with_timeout(plan.timeout) { find_update(current, plan.platform, plan.token)? }
+                let found = timed_find_update(current, plan)?
                 match move found {
                     .NoRelease => log_line("self-update: no installable release; running $current"),
                     .UpToDate { latest } => log_line("self-update: latest release is $latest; running $current"),
@@ -235,7 +243,7 @@ priv fn keep_updated(plan: UpdatePlan, installed: std.sync.Atomic<bool>)
                         install_program(plan.path, program)?
                         log_line("self-update: installed $version over $current; restarting")
                         installed.store(true, .Release)
-                        return
+                        done = true
                     },
                 }
             } catch {
@@ -246,6 +254,8 @@ priv fn keep_updated(plan: UpdatePlan, installed: std.sync.Atomic<bool>)
                 std.tasks.Timeout {} => log_line("self-update: gave up on a check that took too long"),
             }
         }
+        after_round()
+        if done { return }
         try { std.tasks.sleep(plan.interval)? } catch { std.tasks.Cancelled {} => return }
     }
 }

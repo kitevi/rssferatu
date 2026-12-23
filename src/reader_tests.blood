@@ -248,15 +248,19 @@ test "puts the news on the page until it is cancelled" {
     } {
         let state = std.sync.Shared.new_mutex(no_news())
         defer std.sync.Shared.release_mutex(move state)
+        let rounds = std.sync.Semaphore.new(0u64)
         write_list([A])?
         answer(A, 200, rss(["Fresh"]))
         provide { ReaderApp(state) } {
             scope {
-                let reader = fork { keep_reading(test_plan(), state) }
+                let reader = fork { keep_reading(test_plan(), state, { => rounds.release(1u64) }) }
                 defer std.tasks.Task.cancel(move reader)
-                while !text_of(http.call(.Get, "/")).contains("Fresh") { std.tasks.sleep(std.time.millis(1))? }
+                assert rounds.acquire_timeout(1u64, std.time.seconds(5))
+                assert text_of(http.call(.Get, "/")).contains("Fresh")
                 write_list([])?
-                while !text_of(http.call(.Get, "/")).contains("lists no feeds") { std.tasks.sleep(std.time.millis(1))? }
+                while !text_of(http.call(.Get, "/")).contains("lists no feeds") {
+                    assert rounds.acquire_timeout(1u64, std.time.seconds(5))
+                }
             }
         }
     }
