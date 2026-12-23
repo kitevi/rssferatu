@@ -7,4 +7,7 @@
 *.o
 *.obj
 /rssferatu
+/rssferatu.toml
+/rssferatu.opml
+/rssferatu.sqlite*
 /dist/

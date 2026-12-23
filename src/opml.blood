@@ -1,0 +1,78 @@
+namespace rssferatu
+
+priv const OPML_FILE: str = "rssferatu.opml"
+priv const MAX_OPML_BYTES: u64 = 4_194_304
+
+/// A feed listed in `rssferatu.opml`. `site` is the page it belongs to, when the list names one.
+@derive(Eq, Show)
+priv struct Source { title: str, url: str, site: Option<str> }
+
+/// Why `rssferatu.opml` could not be used.
+@derive(Eq, Show)
+priv struct OpmlError { reason: str }
+
+/// The feeds in an OPML document, in its order and each only once. Folders are ignored.
+///
+/// The scanner leaves matching tags to its caller, so a file that was cut short would read as a
+/// shorter list. Counting open tags refuses it instead.
+priv fn parse_opml(bytes: [u8]) -> Vec<Source> fails { OpmlError } {
+    let sources: Vec<Source> = []
+    let seen = Set.new<str>()
+    let rooted = false
+    let open: u64 = 0
+    let scanner = xml.Scanner.new()
+    scanner.push(bytes)
+    scanner.finish()
+    loop {
+        let step = try { scanner.next()? } catch {
+            bad => fail OpmlError { reason: "line ${line_of(bytes, xml_offset(bad))}: ${xml_reason(bad)}" },
+        }
+        let token = match step { .Token { token } => token, .NeedMore | .Eof => break }
+        let buf = scanner.buffer()
+        if token.kind is .EndTag {
+            if open == 0 { fail OpmlError { reason: "line ${line_of(bytes, token.start)}: a closing tag has no opening tag" } }
+            open -= 1
+        }
+        if !(token.kind is .StartTag | .EmptyTag) { continue }
+        if token.kind is .StartTag { open += 1 }
+        if !rooted && !token.named(buf, "opml") { fail OpmlError { reason: "it is not an OPML file" } }
+        rooted = true
+        if !token.named(buf, "outline") { continue }
+        let url = attribute(token, buf, "xmlUrl") ?? continue
+        if !seen.insert(url.clone()) { continue }
+        let title = attribute(token, buf, "title") ?? attribute(token, buf, "text") ?? url.clone()
+        sources.push(Source { title, url, site: attribute(token, buf, "htmlUrl") })
+    }
+    if !rooted { fail OpmlError { reason: "it is not an OPML file" } }
+    if open > 0 { fail OpmlError { reason: "it ends too early, with $open tags still open" } }
+    sources
+}
+
+/// The trimmed value of an attribute, or `.None` when it is missing or blank.
+priv fn attribute(token: xml.Token, buf: [u8], name: str) -> Option<str> {
+    let value = token.attr_qualified(buf, name)?.value(buf).trim()
+    if value.is_empty() { .None } else { .Some(value) }
+}
+
+priv fn line_of(bytes: [u8], offset: u64) -> u64 {
+    let line: u64 = 1
+    let end = std.num.min(offset, bytes.len())
+    for byte in bytes[0..end] { if byte == '\n' { line += 1 } }
+    line
+}
+
+priv fn xml_offset(bad: xml.Error) -> u64 {
+    match bad {
+        .Malformed { at, .. } | .Truncated { at } | .TooLarge { at, .. } | .TooManyAttributes { at, .. } | .WrongState { at } => at,
+    }
+}
+
+priv fn xml_reason(bad: xml.Error) -> str {
+    match bad {
+        .Malformed { fault: .InvalidUtf8, .. } => "it is not UTF-8 text",
+        .Malformed { .. } => "it is not valid XML",
+        .Truncated { .. } => "it ends in the middle of a tag",
+        .TooLarge { .. } | .TooManyAttributes { .. } => "one tag is too large",
+        .WrongState { .. } => "it could not be read",
+    }
+}

@@ -1,0 +1,185 @@
+namespace rssferatu
+
+priv const MAX_FEED_BYTES: u64 = 8_388_608
+priv const FETCH_TIMEOUT_MS: u64 = 30_000
+priv const FETCHES_AT_ONCE: u64 = 6
+priv const YOUTUBE: str = "https://www.youtube.com/"
+
+/// A feed and what its server last said. When a fetch fails, `problem` says why and the entries of
+/// the last good one stay.
+@derive(Eq, Show)
+priv struct Feed {
+    source: Source,
+    entries: Vec<Entry> = [],
+    /// The channel behind a YouTube feed.
+    channel: Option<str> = .None,
+    problem: Option<str> = .None,
+    /// When the server last answered. A server out of reach is tried again in the next round.
+    answered: Option<std.time.Timestamp> = .None,
+    etag: Option<str> = .None,
+    modified: Option<str> = .None,
+}
+
+/// Everything the page shows. It lives in memory only: a restart fetches every feed again.
+@derive(Eq, Show)
+priv struct News {
+    feeds: Vec<Feed> = [],
+    /// What is wrong with the files beside the program.
+    notices: Vec<str> = [],
+}
+
+/// Where the feed list and the first-seen dates are, how often to read the list, and how often to ask
+/// each feed for news.
+priv struct ReadingPlan {
+    list: Option<str>,
+    dates: Option<str>,
+    list_every: std.time.Duration,
+    feeds_every: std.time.Duration,
+}
+
+/// The files beside this running program: the list every 10 minutes, and its feeds every hour.
+priv fn reading_plan() -> ReadingPlan needs { std.sys.Process } {
+    ReadingPlan {
+        list: path_beside_program(OPML_FILE),
+        dates: path_beside_program(DATES_FILE),
+        list_every: std.time.seconds(600),
+        feeds_every: std.time.seconds(3_600),
+    }
+}
+
+/// Keeps `page` up to date until the surrounding scope is cancelled.
+priv fn keep_reading(plan: ReadingPlan, page: std.sync.Shared<std.sync.Mutex<http.SafeHtml>>)
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } {
+    let news = News {}
+    loop {
+        read_round(mut news, plan)
+        if std.tasks.scope_cancelled() { return }
+        let fresh = front_page(news)
+        std.sync.Shared.with_mutex(page) { mut shown => shown = fresh.clone() }
+        try { std.tasks.sleep(plan.list_every)? } catch { std.tasks.Cancelled {} => return }
+    }
+}
+
+/// Reads the list again, asks every feed that is due, and dates the entries that need it. An
+/// unusable list leaves the last good one in place.
+priv fn read_round(mut news: News, plan: ReadingPlan)
+    needs { http.Client, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } {
+    let notices: Vec<str> = []
+    try {
+        let sources = load_sources(plan.list)?
+        if sources.is_empty() { notices.push("$OPML_FILE lists no feeds.") }
+        news.feeds = follow(sources, news.feeds)
+    } catch {
+        OpmlError { reason } => notices.push("$reason. It is read again every 10 minutes."),
+    }
+    let now = std.sys.Clock.wall()
+    ask_due(mut news.feeds, now, plan.feeds_every)
+    if std.tasks.scope_cancelled() { return }
+    if plan.dates is .Some(path) {
+        try { date_by_first_sight(mut news.feeds, path, now)? } catch {
+            err => notices.push("Cannot use $DATES_FILE: ${bsqlite.error_text(err)}."),
+        }
+    }
+    for notice in notices { log_line("feeds: $notice") }
+    news.notices = move notices
+}
+
+/// Asks the feeds that have not answered for `every`, a few at a time.
+priv fn ask_due(mut feeds: Vec<Feed>, now: std.time.Timestamp, every: std.time.Duration)
+    needs { http.Client, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } {
+    let before = feeds.clone()
+    let asked: u64 = 0
+    for feed in before { if is_due(feed, now, every) { asked += 1 } }
+    if asked == 0 { return }
+    feeds = std.tasks.for_n_bounded(before.len(), FETCHES_AT_ONCE) { i =>
+        if is_due(before[i], now, every) { ask(before[i], now) } else { before[i].clone() }
+    }
+    // A cancelled round has cut its fetches short, which says nothing about the feeds.
+    if std.tasks.scope_cancelled() { return }
+    let failing: u64 = 0
+    for feed in feeds { if feed.problem is .Some(_) { failing += 1 } }
+    log_line("feeds: asked $asked of ${feeds.len()}; $failing not loading")
+}
+
+priv fn load_sources(path: Option<str>) -> Vec<Source> needs { std.sys.Fs } fails { OpmlError } {
+    let missing = "$OPML_FILE is not beside the rssferatu program"
+    let .Some(file) = path else { fail OpmlError { reason: missing } }
+    let bytes = try { std.sys.Fs.read_regular_bounded(file, MAX_OPML_BYTES)? } catch {
+        std.sys.IoError { kind, .. } => {
+            if kind is .NotFound { fail OpmlError { reason: missing } }
+            fail OpmlError { reason: "Cannot read $OPML_FILE: ${kind.message()}" }
+        },
+    }
+    try { parse_opml(bytes)? } catch {
+        OpmlError { reason } => fail OpmlError { reason: "Cannot use $OPML_FILE: $reason" },
+    }
+}
+
+/// The feeds of `sources`, each with what is already known about its address.
+priv fn follow(sources: Vec<Source>, known: Vec<Feed>) -> Vec<Feed> {
+    let feeds: Vec<Feed> = []
+    for source in sources {
+        let feed = Feed { source: source.clone() }
+        for old in known {
+            if old.source.url == source.url { feed = Feed { source: source.clone(), ..old.clone() } }
+        }
+        feeds.push(move feed)
+    }
+    feeds
+}
+
+priv fn is_due(feed: Feed, now: std.time.Timestamp, every: std.time.Duration) -> bool {
+    match feed.answered {
+        .Some(last) => std.time.between(last, now).ns >= every.ns,
+        .None => true,
+    }
+}
+
+/// `feed` after asking its server for news.
+priv fn ask(feed: Feed, now: std.time.Timestamp) -> Feed needs { http.Client } {
+    let request = try { request_for(feed)? } catch {
+        // The next round asks without naming a copy.
+        bad => return Feed { problem: .Some("its ETag or date is unusable: ${std.text.show(bad)}"), etag: .None, modified: .None, ..feed.clone() },
+    }
+    let reply = try {
+        let reply = http.execute_with_redirects(request, http.RedirectConfig {})?
+        if reply.status == 304 { return Feed { problem: .None, answered: .Some(now), ..feed.clone() } }
+        reply.filter_status_ok()?
+    } catch {
+        err => {
+            let answered: Option<std.time.Timestamp> = if err is .Response { .. } { .Some(now) } else { feed.answered }
+            return Feed { problem: .Some(failure(err)), answered, ..feed.clone() }
+        },
+    }
+    try {
+        Feed {
+            source: feed.source.clone(),
+            entries: parse_feed(reply.body)?,
+            channel: if feed.source.url.starts_with(YOUTUBE) { channel_name(std.text.from_utf8_lossy(reply.body)) } else { .None },
+            problem: .None,
+            answered: .Some(now),
+            etag: reply.header("ETag"),
+            modified: reply.header("Last-Modified"),
+        }
+    } catch {
+        FeedError { reason } => Feed { problem: .Some(reason), answered: .Some(now), ..feed.clone() },
+    }
+}
+
+/// A request for `feed` that names the copy already here, so that a server with nothing new can say
+/// so instead of sending it all again.
+priv fn request_for(feed: Feed) -> http.ClientRequest fails { http.InvalidHeader } {
+    let request = http.ClientRequest.get(feed.source.url)
+        .with_max_response_bytes(MAX_FEED_BYTES)
+        .with_timeout(http.ClientTimeout { total_ms: FETCH_TIMEOUT_MS, ..http.ClientTimeout.default() })
+    if feed.etag is .Some(etag) { request = request.with_header("If-None-Match", etag)? }
+    if feed.modified is .Some(date) { request = request.with_header("If-Modified-Since", date)? }
+    request
+}
+
+/// Why a request failed, without its address: that of a private feed can hold a password.
+priv fn failure(err: http.ClientError) -> str {
+    let url = match err { .Request { url: at, .. } => at, .Response { url: at, .. } => at }
+    let text = err.describe()
+    text.strip_prefix("GET $url: ") ?? text
+}

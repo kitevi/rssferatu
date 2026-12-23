@@ -1,15 +1,118 @@
 namespace rssferatu
 
-priv const PAGE_STYLE: str = "body { font: 16px/1.5 -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif; max-width: 720px; margin: 2rem auto; padding: 0 1rem; color: #1a1a1a; }\nfooter.version { color: #999; font-size: 0.8rem; margin-top: 2rem; }\n"
+priv const MAX_ROWS: u64 = 100
 
-/// The front page, with the running build in the footer.
-priv fn front_page() -> http.SafeHtml {
+/// No colors of our own: the browser's follow the reader's light, dark or high-contrast choice, and
+/// its color for visited links marks what has been read.
+priv const PAGE_STYLE: str = ":root { color-scheme: light dark; font: 1rem/1.5 system-ui, sans-serif; }
+body { max-width: 40rem; margin: 0 auto; padding: 1rem; }
+h2 { font-size: 1.25rem; }
+ul { list-style: none; margin: 0; padding: 0; }
+li { position: relative; padding: .75rem 0; overflow-wrap: anywhere; }
+li + li { border-top: 1px solid #8886; }
+li a::after { content: ''; position: absolute; inset: 0; }
+li p, footer p { margin: 0; font-size: .875rem; }
+a:not(:hover, :focus) { text-decoration: none; }
+footer { margin-top: 2rem; }
+"
+
+/// The page loads nothing but itself and runs no scripts.
+priv const PAGE_POLICY: str = "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+
+/// One entry on the page.
+priv struct Row { title: str, link: Option<str>, source: str, date: std.time.Timestamp }
+
+/// The page: the newest entries, and the feeds that do not load. An entry whose age nobody knows is
+/// left out. Titles and addresses come from strangers, so nothing of theirs goes through `raw`.
+priv fn front_page(news: News) -> http.SafeHtml needs { std.sys.Clock } {
+    let rows: Vec<Row> = []
+    for feed in news.feeds {
+        for entry in feed.entries {
+            let known = if entry.published is .Some(_) { entry.published } else { entry.seen }
+            let .Some(date) = known else { continue }
+            rows.push(Row {
+                title: entry.title.clone(),
+                link: if entry.link is .Some(_) { entry.link.clone() } else { feed.source.site.clone() },
+                source: name_of(feed),
+                date,
+            })
+        }
+    }
+    rows.sort_by_key(|row| -row.date.ns)
+    rows.truncate(MAX_ROWS)
+    let failing = [feed.clone() for feed in news.feeds if feed.problem is .Some(_)]
+
     let page = http.HtmlBuf.new()
     page.raw("<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n")
     page.raw("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n")
-    page.raw("<title>rssferatu</title>\n<style>\n$PAGE_STYLE</style>\n</head>\n<body>\n")
-    page.raw("<p>Auto-updated!</p>\n")
-    page.elem("footer", [("class", "version")], build_info())
-    page.raw("\n</body>\n</html>\n")
+    page.raw("<title>rssferatu</title>\n<style>\n$PAGE_STYLE</style>\n</head>\n<body>\n<main>\n")
+    for notice in news.notices {
+        page.elem("p", [], notice)
+        page.raw("\n")
+    }
+    if !failing.is_empty() {
+        let count = if failing.len() == 1 { "1 feed is" } else { "${failing.len()} feeds are" }
+        page.raw("<p><a href=\"#problems\">$count not loading</a></p>\n")
+    }
+    if !rows.is_empty() { push_rows(mut page, rows) }
+    if !failing.is_empty() {
+        page.raw("<h2 id=\"problems\">Not loading</h2>\n<ul role=\"list\">\n")
+        for feed in failing {
+            page.raw("<li>")
+            page.text(name_of(feed))
+            page.elem("p", [], feed.problem ?? "")
+            page.raw("</li>\n")
+        }
+        page.raw("</ul>\n")
+    }
+    page.raw("</main>\n<footer>\n")
+    if last_answer(news.feeds) is .Some(at) {
+        page.elem("p", [], "Updated ${std.time.format_civil(here(at), "%e %b %Y, %H:%M").trim()}")
+        page.raw("\n")
+    }
+    page.elem("p", [], build_info())
+    page.raw("\n</footer>\n</body>\n</html>\n")
     page.finish()
+}
+
+priv fn push_rows(mut page: http.HtmlBuf, rows: Vec<Row>) needs { std.sys.Clock } {
+    // Safari stops calling a list without bullets a list, unless it is told.
+    page.raw("<ul role=\"list\">\n")
+    for row in rows {
+        page.raw("<li>")
+        match row.link {
+            .Some(url) => page.elem("a", [("href", url.clone()), ("target", "_blank"), ("rel", "noopener")], row.title),
+            .None => page.text(row.title),
+        }
+        page.raw("<p>")
+        page.text(row.source)
+        page.raw(", ")
+        page.elem("time", [("datetime", std.time.format_rfc3339(row.date))], std.time.format_civil(here(row.date), "%e %b %Y").trim())
+        page.raw("</p></li>\n")
+    }
+    page.raw("</ul>\n")
+}
+
+/// What the list calls `feed`. YouTube calls every channel's playlist of its own videos "Videos", so
+/// those go by their channel.
+priv fn name_of(feed: Feed) -> str {
+    let title = feed.source.title.clone()
+    if title == "Videos" { feed.channel.clone() ?? title } else { title }
+}
+
+/// When a feed's server last answered.
+priv fn last_answer(feeds: Vec<Feed>) -> Option<std.time.Timestamp> {
+    let latest: Option<std.time.Timestamp> = .None
+    for feed in feeds {
+        if feed.answered is .Some(at) {
+            if latest is .Some(best) && best.ns >= at.ns { continue }
+            latest = .Some(at)
+        }
+    }
+    latest
+}
+
+/// `at` in this machine's time zone, or in UTC when it has none.
+priv fn here(at: std.time.Timestamp) -> std.time.DateTime needs { std.sys.Clock } {
+    try { std.time.local(at)? } catch { std.sys.IoError { .. } => std.time.utc(at) }
 }

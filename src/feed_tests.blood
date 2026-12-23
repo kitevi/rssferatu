@@ -1,0 +1,82 @@
+namespace rssferatu
+
+priv fn why_not(raw: [u8]) -> str {
+    try { "read ${parse_feed(raw)?.len()} entries" } catch { FeedError { reason } => reason }
+}
+
+test "reads RSS, ignoring extensions that reuse its names" {
+    let entries = parse_feed("<?xml version='1.0'?>
+<rss version='2.0' xmlns:atom='http://www.w3.org/2005/Atom' xmlns:media='http://search.yahoo.com/mrss/'>
+<channel><title>Site</title><atom:link href='https://site/feed' rel='self'/><link>https://site/</link>
+<image><title>Logo</title><link>https://site/logo</link></image>
+<item><title><![CDATA[Cats & <dogs>]]></title><atom:link href='https://wrong/'/><link> https://site/1 </link>
+<media:content><media:title>author</media:title></media:content>
+<pubDate>Wed, 23 Dec 2026 12:00:00 GMT</pubDate><description>&lt;p&gt;Hi&lt;/p&gt;</description></item>
+</channel></rss>")?
+    assert entries == [Entry { title: "Cats & <dogs>", link: .Some("https://site/1"), published: parse_feed_date("2026-12-23T12:00:00Z") }]
+}
+
+test "reads Atom, where a link without rel is the article" {
+    let entries = parse_feed("<feed xmlns='http://www.w3.org/2005/Atom'><title>Blog</title>
+<entry><title type='html'>It&amp;#39;s  here</title><link rel='self' href='https://blog/1.atom'/><link href='https://blog/1'/>
+<updated>2026-12-23T12:00:00Z</updated></entry>
+<entry><title>Two</title><link rel='alternate' href='https://blog/2'/>
+<published>2026-12-22T12:00:00Z</published><updated>2026-12-23T12:00:00Z</updated></entry></feed>")?
+    assert entries == [
+        Entry { title: "It's here", link: .Some("https://blog/1"), published: parse_feed_date("2026-12-23T12:00:00Z") },
+        Entry { title: "Two", link: .Some("https://blog/2"), published: parse_feed_date("2026-12-22T12:00:00Z") },
+    ]
+    // The same document may give every element a prefix.
+    let prefixed = parse_feed("<a:feed xmlns:a='http://www.w3.org/2005/Atom'><a:entry><a:title>P</a:title><a:link href='https://p/'/></a:entry></a:feed>")?
+    assert prefixed == [Entry { title: "P", link: .Some("https://p/"), published: .None }]
+}
+
+test "gets by without titles, links and dates" {
+    let entries = parse_feed("<rss><channel>
+<item><guid>https://site/guid</guid><description>&lt;p&gt;We&amp;#39;ve &lt;b&gt;shipped&lt;/b&gt; it&lt;/p&gt;</description></item>
+<item><title>No address</title><guid isPermaLink='false'>https://site/?p=1</guid></item>
+<item><title>Script</title><link>javascript:alert(1)</link></item>
+<item/><item></item></channel></rss>")?
+    assert entries == [
+        Entry { title: "We've shipped it", link: .Some("https://site/guid"), published: .None },
+        Entry { title: "No address", link: .None, published: .None },
+        Entry { title: "Script", link: .None, published: .None },
+        Entry { title: "Untitled", link: .None, published: .None },
+    ]
+}
+
+test "finds the channel behind a YouTube feed" {
+    assert channel_name("<feed><author>\n<name>Tom &amp; Jerry</name></author><entry><author><name>Guest</name>") == .Some("Tom & Jerry")
+    assert channel_name("<feed><title>Videos</title></feed>") is .None
+    assert channel_name("</name><name>Cut") is .None
+}
+
+test "drops tags without breaking words or gluing them together" {
+    assert excerpt("<p>See <a href=\"https://a/bc\"><span class=\"x\">https://</span><span>a/b</span><span>c</span></a>.</p><p>One<br/>two</p>") == "See https://a/bc. One two"
+}
+
+test "shortens a long post between words" {
+    let long = excerpt("<p>${std.text.repeat("héllo ", 40)}</p>")
+    assert long.ends_with("héllo…")
+    assert long.len() <= MAX_EXCERPT_BYTES + 3
+}
+
+test "trusts the bytes over the declared encoding" {
+    let head = "<?xml version='1.0' encoding='ISO-8859-1'?><rss><channel><item><title>Pens"
+    let tail = "es</title></item></channel></rss>"
+    for in_utf8 in [false, true] {
+        let raw = std.bytes.Bytes.new()
+        raw.push_str(head)
+        if in_utf8 { raw.push_str("é") } else { raw.push_byte(0xE9u8) }
+        raw.push_str(tail)
+        assert parse_feed(raw)?[0].title == "Pensées"
+    }
+}
+
+test "an empty feed is fine; anything else is refused" {
+    assert why_not("<rss><channel><title>Quiet</title></channel></rss>") == "read 0 entries"
+    assert why_not("") == "it is not an RSS or Atom feed"
+    assert why_not("<!DOCTYPE html><html><body>Not found</body></html>") == "it is not an RSS or Atom feed"
+    assert why_not("<rss><channel><item><title>Cut") == "it ends too early"
+    assert why_not("<rss><channel><item><title>Cut</tit") == "it ends in the middle of a tag"
+}

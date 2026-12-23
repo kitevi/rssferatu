@@ -1,0 +1,25 @@
+namespace rssferatu
+
+test "reads every date style seen in real feeds" {
+    let noon = parse_feed_date("2026-12-23T12:00:00Z")
+    assert noon is .Some(_)
+    for text in [
+        "2026-12-23T12:00:00+00:00",
+        "2026-12-23T13:00:00.000+01:00",
+        "Wed, 23 Dec 2026 12:00:00 GMT",
+        "Wed, 23 Dec 2026 12:00:00 +0000",
+        "Wed, 23 Dec 2026 07:00:00 EST",
+        "Wed, 23 Dec 2026 04:00:00 -0800",
+        "23 Dec 2026 12:00 UT",
+        "Wed, 23 December 26 12:00:00 Z",
+        "  Wed, 23 Dec 2026 12:00:00 GMT\n",
+    ] {
+        assert parse_feed_date(text) == noon
+    }
+}
+
+test "a date it cannot read is no date" {
+    for text in ["", "yesterday", "Wed, 31 Feb 2026 12:00:00 GMT", "Wed, 23 Dec 2026", "Wed, 23 Dec 2026 25:00:00 GMT", "Wed, 23 Dec 2026 12:00:00 MARS", "2026-13-01T00:00:00Z"] {
+        assert parse_feed_date(text) is .None
+    }
+}

@@ -1,0 +1,206 @@
+namespace rssferatu
+
+/// The largest single piece of a feed, such as one article's text.
+priv const MAX_FEED_TOKEN_BYTES: u64 = 4_194_304
+/// How much of a post without a title stands in for one.
+priv const MAX_EXCERPT_BYTES: u64 = 100
+
+/// What the page shows of one feed entry. The text comes from strangers: it is never markup here,
+/// and the page escapes it.
+@derive(Eq, Show)
+priv struct Entry {
+    title: str,
+    link: Option<str>,
+    published: Option<std.time.Timestamp>,
+    /// When an entry without a date was first seen here, if that is known.
+    seen: Option<std.time.Timestamp> = .None,
+}
+
+/// Why a document could not be read as a feed.
+@derive(Eq, Show)
+priv struct FeedError { reason: str }
+
+@derive(Copy, Eq, Show)
+priv enum Field { Title, Link, Guid, Published, Updated, Body }
+
+/// The pieces of the entry being read.
+priv struct Draft {
+    title: str = "",
+    link: Option<str> = .None,
+    guid: Option<str> = .None,
+    published: Option<std.time.Timestamp> = .None,
+    updated: Option<std.time.Timestamp> = .None,
+    body: str = "",
+}
+
+/// The entries of an RSS 2.0 or Atom 1.0 document, in its order. Missing pieces are normal.
+///
+/// Extensions reuse the core names, as in `atom:link` and `media:title`, so an element only counts
+/// when it is a direct child of its entry and has the same prefix as the root element.
+priv fn parse_feed(raw: [u8]) -> Vec<Entry> fails { FeedError } {
+    let bytes = feed_text(raw)
+    let entries: Vec<Entry> = []
+    let scanner = xml.Scanner.with_options(xml.Options { max_token_bytes: MAX_FEED_TOKEN_BYTES })
+    scanner.push(bytes)
+    scanner.finish()
+    let rooted = false
+    let atom = false
+    let core = ""
+    let depth: u64 = 0
+    let entry_depth: u64 = 0
+    let draft = Draft {}
+    let field: Option<Field> = .None
+    let text = ""
+    loop {
+        let step = try { scanner.next()? } catch { bad => fail FeedError { reason: xml_reason(bad) } }
+        let token = match step { .Token { token } => token, .NeedMore | .Eof => break }
+        let buf = scanner.buffer()
+        match token.kind {
+            .Text => if field is .Some(_) { text.push(xml.decode(token.content(buf))) },
+            .Cdata => if field is .Some(_) { text.push(std.text.from_utf8_lossy(token.content(buf))) },
+            .StartTag | .EmptyTag => {
+                let at = depth + 1
+                let filled = token.kind is .StartTag
+                if at == 1 {
+                    atom = token.named(buf, "feed")
+                    if !atom && !token.named(buf, "rss") { fail FeedError { reason: "it is not an RSS or Atom feed" } }
+                    core = std.text.from_utf8_lossy(token.prefix(buf))
+                    rooted = true
+                } else if std.bytes.eq(token.prefix(buf), core) {
+                    if entry_depth == 0 {
+                        if filled && is_entry(token, buf, atom, at) {
+                            entry_depth = at
+                            draft = Draft {}
+                        }
+                    } else if at == entry_depth + 1 {
+                        if atom && token.named(buf, "link") {
+                            if draft.link is .None && is_article_link(token, buf) { draft.link = web_address(attribute(token, buf, "href") ?? "") }
+                        } else if filled {
+                            field = field_named(token, buf, atom)
+                            text = ""
+                        }
+                    }
+                }
+                if filled { depth = at }
+            },
+            .EndTag => {
+                if entry_depth > 0 && depth == entry_depth + 1 {
+                    if field is .Some(done) { fill(mut draft, done, text) }
+                    field = .None
+                } else if entry_depth > 0 && depth == entry_depth {
+                    entries.push(finish_entry(std.mem.replace(mut draft, Draft {})))
+                    entry_depth = 0
+                }
+                if depth > 0 { depth -= 1 }
+            },
+            .Comment | .Pi | .Declaration => {},
+        }
+    }
+    if !rooted { fail FeedError { reason: "it is not an RSS or Atom feed" } }
+    if depth > 0 { fail FeedError { reason: "it ends too early" } }
+    entries
+}
+
+/// Feed bytes as UTF-8. Some feeds declare ISO-8859-1 and then send UTF-8, so the bytes decide: only
+/// when they are not UTF-8 are they read as Windows-1252, the superset browsers use for it.
+priv fn feed_text(raw: [u8]) -> std.bytes.Bytes {
+    let valid = try { std.bytes.validate_utf8(raw)?; true } catch { std.Malformed { .. } => false }
+    let out = std.bytes.Bytes.with_capacity(raw.len())
+    if valid { out.push_bytes(raw) } else { out.push_str(std.text.from_windows_1252(raw)) }
+    out
+}
+
+/// Whether `token` opens an entry: `<entry>` in `<feed>`, or `<item>` in `<channel>` in `<rss>`.
+priv fn is_entry(token: xml.Token, buf: [u8], atom: bool, depth: u64) -> bool {
+    if atom { depth == 2 && token.named(buf, "entry") } else { depth == 3 && token.named(buf, "item") }
+}
+
+/// Whether an Atom link leads to the entry itself. No `rel` means `alternate` (RFC 4287, 4.2.7.2).
+priv fn is_article_link(token: xml.Token, buf: [u8]) -> bool {
+    (attribute(token, buf, "rel") ?? "alternate") == "alternate"
+}
+
+priv fn field_named(token: xml.Token, buf: [u8], atom: bool) -> Option<Field> {
+    if token.named(buf, "title") { return .Some(.Title) }
+    if atom {
+        if token.named(buf, "published") { return .Some(.Published) }
+        if token.named(buf, "updated") { return .Some(.Updated) }
+        if token.named(buf, "summary") || token.named(buf, "content") { return .Some(.Body) }
+        return .None
+    }
+    if token.named(buf, "link") { return .Some(.Link) }
+    if token.named(buf, "pubDate") { return .Some(.Published) }
+    if token.named(buf, "description") { return .Some(.Body) }
+    // A guid is the article's address unless it says otherwise.
+    if token.named(buf, "guid") && (attribute(token, buf, "isPermaLink") ?? "true") == "true" { return .Some(.Guid) }
+    .None
+}
+
+priv fn fill(mut draft: Draft, field: Field, text: str) {
+    match field {
+        // Many feeds escape their titles twice, so this decodes once more.
+        .Title => { draft.title = one_line(xml.decode(text)) },
+        .Link => { draft.link = web_address(text) },
+        .Guid => { draft.guid = web_address(text) },
+        .Published => { draft.published = parse_feed_date(text) },
+        .Updated => { draft.updated = parse_feed_date(text) },
+        .Body => if draft.body.is_empty() { draft.body = text.clone() },
+    }
+}
+
+priv fn web_address(text: str) -> Option<str> {
+    let url = text.trim()
+    if url.starts_with("https://") || url.starts_with("http://") { .Some(url) } else { .None }
+}
+
+priv fn finish_entry(move draft: Draft) -> Entry {
+    let Draft { title, link, guid, published, updated, body } = move draft
+    let name = if title.is_empty() { excerpt(body) } else { title }
+    Entry {
+        title: if name.is_empty() { "Untitled" } else { name },
+        link: if link is .Some(_) { link } else { guid },
+        published: if published is .Some(_) { published } else { updated },
+    }
+}
+
+/// The channel behind a YouTube feed, which is the first name in it.
+priv fn channel_name(feed: str) -> Option<str> {
+    try {
+        let rest = std.text.split_once(feed, "<name>")?.after
+        .Some(one_line(xml.decode(std.text.split_once(rest, "</name>")?.before)))
+    } catch { std.NotFound { .. } => .None }
+}
+
+/// The first words of a post's HTML, for posts without a title. Dropping the tags this way is only
+/// for looks; the page escapes the result like any other text.
+priv fn excerpt(html: str) -> str {
+    let words = ""
+    let inside = false
+    for part in html.split("<") {
+        if !inside {
+            // Before the first "<" there is no tag.
+            words.push(part)
+            inside = true
+            continue
+        }
+        let end = part.find(">") ?? part.len()
+        if ends_word(part[0..end]) { words.push(" ") }
+        if end < part.len() { words.push(part[end + 1..part.len()]) }
+    }
+    let line = one_line(xml.decode(words))
+    if line.len() <= MAX_EXCERPT_BYTES { return line }
+    let cut = line[0..line.floor_char_boundary(MAX_EXCERPT_BYTES)].clone()
+    let end = cut.rfind(" ") ?? cut.len()
+    "${cut[0..end]}…"
+}
+
+/// Whether text before and after `tag` belongs to different words. `tag` is what stands between "<"
+/// and ">".
+priv fn ends_word(tag: str) -> bool {
+    let words = tag.trim_matches("/").split_whitespace()
+    if words.is_empty() { return true }
+    for inline in ["a", "b", "code", "em", "i", "span", "strong"] { if words[0] == inline { return false } }
+    true
+}
+
+priv fn one_line(text: str) -> str { std.text.join(text.split_whitespace(), " ") }

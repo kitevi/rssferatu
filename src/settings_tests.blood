@@ -51,7 +51,7 @@ test "rejects invalid settings" {
 }
 
 test "finds rssferatu.toml beside the program" {
-    assert settings_beside("bin/rssferatu") == .Some(std.path.join("bin", SETTINGS_FILE))
+    assert path_beside("bin/rssferatu", SETTINGS_FILE) == .Some(std.path.join("bin", SETTINGS_FILE))
 }
 
 test "re-reads self_update and keeps the previous value on a bad file" {

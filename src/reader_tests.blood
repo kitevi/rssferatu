@@ -1,0 +1,173 @@
+namespace rssferatu
+
+priv const LIST: str = "/rssferatu.opml"
+priv const A: str = "https://a/feed"
+priv const B: str = "https://b/feed"
+
+priv fn test_plan() -> ReadingPlan {
+    ReadingPlan { list: .Some(LIST), dates: .None, list_every: std.time.millis(1), feeds_every: std.time.seconds(3_600) }
+}
+
+priv fn write_list(urls: Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let feeds = ["<outline text='$url' xmlUrl='$url'/>" for url in urls]
+    std.sys.Fs.write(LIST, std.bytes.of_str("<opml><body>${std.text.join(feeds, "")}</body></opml>"))?
+}
+
+priv fn rss(titles: Vec<str>) -> str {
+    let items = ["<item><title>$title</title></item>" for title in titles]
+    "<rss><channel>${std.text.join(items, "")}</channel></rss>"
+}
+
+priv fn answer(url: str, status: u16, body: str) needs { http.ClientStubCtrl } {
+    http.ClientStubCtrl.add_route(http.StubRoute.text(.Get, .Url { url: url.clone() }, status, body))
+}
+
+priv fn titles(feed: Feed) -> Vec<str> { [entry.title.clone() for entry in feed.entries] }
+
+priv fn shows(page: std.sync.Shared<std.sync.Mutex<http.SafeHtml>>, text: str) -> bool {
+    std.sync.Shared.with_mutex(page) { mut shown => shown.as_str().contains(text) }
+}
+
+test "asks for news once an hour, naming the copy it has" {
+    provide {
+        http.Client.Stub(http.ClientStubConfig.empty()), std.sys.MemFs, std.sys.Clock.Test,
+        std.sys.Stdio.Capture, std.tasks.PoolTasks,
+    } {
+        write_list([A])?
+        let headers = http.ClientHeaders.new()
+        headers.set("ETag", "\"one\"")?
+        headers.set("Last-Modified", "Wed, 23 Dec 2026 12:00:00 GMT")?
+        http.ClientStubCtrl.add_route(http.StubRoute.ok(.Get, .Url { url: A }, 200, move headers, std.bytes.of_str(rss(["First"]))))
+        let news = News {}
+        read_round(mut news, test_plan())
+        assert titles(news.feeds[0]) == ["First"]
+
+        std.sys.Clock.Test.advance(std.time.seconds(3_599))
+        read_round(mut news, test_plan())
+        assert http.ClientStubCtrl.request_count() == 1
+
+        http.ClientStubCtrl.clear_routes()
+        answer(A, 304, "")
+        std.sys.Clock.Test.advance(std.time.seconds(1))
+        read_round(mut news, test_plan())
+        let sent = http.ClientStubCtrl.requests()
+        assert sent.len() == 2
+        assert sent[0].headers.get("If-None-Match") is .None
+        assert sent[1].headers.get("If-None-Match") == .Some("\"one\"")
+        assert sent[1].headers.get("If-Modified-Since") == .Some("Wed, 23 Dec 2026 12:00:00 GMT")
+        assert titles(news.feeds[0]) == ["First"]
+        assert news.feeds[0].problem is .None
+    }
+}
+
+test "keeps the entries of a feed that stops loading, and says why" {
+    provide {
+        http.Client.Stub(http.ClientStubConfig.empty()), std.sys.MemFs, std.sys.Clock.Test,
+        std.sys.Stdio.Capture, std.tasks.PoolTasks,
+    } {
+        write_list([A])?
+        let news = News {}
+        for (status, body, problem) in [
+            (200u16, rss(["First"]), ""),
+            (404, "gone", "HTTP 404 Not Found"),
+            (200, "<html></html>", "it is not an RSS or Atom feed"),
+            (200, rss(["Second"]), ""),
+        ] {
+            http.ClientStubCtrl.clear_routes()
+            answer(A, status, body)
+            read_round(mut news, test_plan())
+            assert (news.feeds[0].problem ?? "") == problem
+            assert titles(news.feeds[0]) == [if body.contains("Second") { "Second" } else { "First" }]
+            std.sys.Clock.Test.advance(std.time.seconds(3_600))
+        }
+    }
+}
+
+test "tries a server out of reach again in the next round" {
+    provide {
+        http.Client.Stub(http.ClientStubConfig.empty()), std.sys.MemFs, std.sys.Clock.Test,
+        std.sys.Stdio.Capture, std.tasks.PoolTasks,
+    } {
+        write_list([A])?
+        http.ClientStubCtrl.add_route(http.StubRoute.err(.Get, .Url { url: A }, .Connect { detail: "refused" }))
+        let news = News {}
+        read_round(mut news, test_plan())
+        assert news.feeds[0].problem == .Some("connect: refused")
+        http.ClientStubCtrl.clear_routes()
+        answer(A, 200, rss(["Back"]))
+        read_round(mut news, test_plan())
+        assert titles(news.feeds[0]) == ["Back"]
+    }
+}
+
+test "learns the channel of a YouTube feed, and still knows it when the list is read again" {
+    provide {
+        http.Client.Stub(http.ClientStubConfig.empty()), std.sys.MemFs, std.sys.Clock.Test,
+        std.sys.Stdio.Capture, std.tasks.PoolTasks,
+    } {
+        let playlist = "https://www.youtube.com/feeds/videos.xml?playlist_id=UULF1"
+        std.sys.Fs.write(LIST, std.bytes.of_str("<opml><body><outline text='Videos' xmlUrl='$playlist'/><outline text='Videos' xmlUrl='$A'/></body></opml>"))?
+        let videos = "<feed><title>Videos</title><author><name>Tom &amp; Jerry</name></author><entry><author><name>Guest</name></author></entry></feed>"
+        answer(playlist, 200, videos)
+        answer(A, 200, videos)
+        let news = News {}
+        read_round(mut news, test_plan())
+        read_round(mut news, test_plan())
+        assert http.ClientStubCtrl.request_count() == 2
+        assert [name_of(feed) for feed in news.feeds] == ["Tom & Jerry", "Videos"]
+    }
+}
+
+test "follows the list, and keeps the last good one" {
+    provide {
+        http.Client.Stub(http.ClientStubConfig.empty()), std.sys.MemFs, std.sys.Clock.Test,
+        std.sys.Stdio.Capture, std.tasks.PoolTasks,
+    } {
+        answer(A, 200, rss(["From A"]))
+        answer(B, 200, rss(["From B"]))
+        let news = News {}
+        read_round(mut news, test_plan())
+        assert news.notices[0].contains("rssferatu.opml is not beside the rssferatu program")
+
+        write_list([A])?
+        read_round(mut news, test_plan())
+        assert news.notices.is_empty()
+        write_list([B, A])?
+        read_round(mut news, test_plan())
+        assert [feed.source.url.clone() for feed in news.feeds] == [B, A]
+        assert titles(news.feeds[0]) == ["From B"]
+        // A was asked in the first of these rounds and is not due yet.
+        assert http.ClientStubCtrl.request_count() == 2
+
+        std.sys.Fs.write(LIST, std.bytes.of_str("<opml><body>"))?
+        read_round(mut news, test_plan())
+        assert news.notices[0].contains("it ends too early")
+        assert news.feeds.len() == 2
+        write_list([A])?
+        read_round(mut news, test_plan())
+        assert [titles(feed) for feed in news.feeds] == [["From A"]]
+        write_list([])?
+        read_round(mut news, test_plan())
+        assert news.notices == ["rssferatu.opml lists no feeds."]
+        assert news.feeds.is_empty()
+    }
+}
+
+test "puts the news on the page until it is cancelled" {
+    provide {
+        http.Client.Stub(http.ClientStubConfig.empty()), std.sys.MemFs, std.sys.Clock.Fixed,
+        std.sys.Stdio.Capture, std.tasks.PoolTasks,
+    } {
+        write_list([A])?
+        answer(A, 200, "<rss><channel><item><title>Fresh</title><pubDate>Wed, 23 Dec 2026 12:00:00 GMT</pubDate></item></channel></rss>")
+        let page = std.sync.Shared.new_mutex(front_page(News {}))
+        defer std.sync.Shared.release_mutex(move page)
+        scope {
+            let reader = fork { keep_reading(test_plan(), page) }
+            defer std.tasks.Task.cancel(move reader)
+            while !shows(page, "Fresh") { std.tasks.sleep(std.time.millis(1))? }
+            write_list([])?
+            while !shows(page, "lists no feeds") { std.tasks.sleep(std.time.millis(1))? }
+        }
+    }
+}

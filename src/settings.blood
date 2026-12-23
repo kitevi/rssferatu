@@ -27,20 +27,20 @@ pub struct Config {
     priv startup: Settings,
 }
 
-/// The settings file beside the program at `program`.
-priv fn settings_beside(program: str) -> Option<str> {
+/// The file `name` beside the program at `program`.
+priv fn path_beside(program: str, name: str) -> Option<str> {
     let parent = try { std.path.parent(program)? } catch {
         std.NotFound { .. } => return .None,
     }
-    .Some(std.path.join(parent, SETTINGS_FILE))
+    .Some(std.path.join(parent, name))
 }
 
-/// The settings file beside this running program.
-priv fn settings_path() -> Option<str> needs { std.sys.Process } {
+/// The file `name` beside this running program.
+priv fn path_beside_program(name: str) -> Option<str> needs { std.sys.Process } {
     let program = try { std.sys.Process.self_path()? } catch {
         std.sys.IoError { .. } => return .None,
     }
-    settings_beside(program)
+    path_beside(program, name)
 }
 
 /// Settings from `path`; a missing path or file means defaults. Any unreadable or invalid file
@@ -112,7 +112,7 @@ pub fn Config.at(path: Option<str>) -> Config needs { std.sys.Fs } fails { Setti
 /// or invalid file is logged and yields `.None` so startup can stop.
 pub fn Config.open() -> Option<Config>
     needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
-    let path = settings_path()
+    let path = path_beside_program(SETTINGS_FILE)
     try {
         .Some(Config.at(path)?)
     } catch {

@@ -1,0 +1,51 @@
+namespace rssferatu
+
+priv fn refusal(text: [u8]) -> str {
+    try { "read ${parse_opml(text)?.len()} feeds" } catch { OpmlError { reason } => reason }
+}
+
+test "reads the feeds in a Miniflux export and skips its folder" {
+    provide { std.sys.Host } {
+        let sources = parse_opml(std.sys.Fs.read("testdata/feeds.opml")?)?
+        assert sources.len() == 22
+        assert sources[3] == Source {
+            title: "Armin Ronacher's Thoughts and Writings",
+            url: "https://lucumr.pocoo.org/feed.atom",
+            site: .Some("https://lucumr.pocoo.org/"),
+        }
+        for source in sources { assert source.title != "_" }
+    }
+}
+
+test "refuses the export wherever it is cut short" {
+    provide { std.sys.Host } {
+        let whole = std.sys.Fs.read("testdata/feeds.opml")?
+        // The last byte is only the final newline.
+        for end in 0..whole.len() - 1 {
+            let refused = try { parse_opml(whole.view_of()[0..end])?; false } catch { OpmlError { .. } => true }
+            assert refused
+        }
+    }
+}
+
+test "says what is wrong with a list, and where" {
+    assert refusal("") == "it is not an OPML file"
+    assert refusal("<html><body>502 Bad Gateway</body></html>") == "it is not an OPML file"
+    assert refusal("<opml>\n<body>\n<outline xmlUrl=https://a/ />\n</body></opml>") == "line 3: it is not valid XML"
+    assert refusal("<opml><body>") == "it ends too early, with 2 tags still open"
+    assert refusal("<opml/></opml>") == "line 1: a closing tag has no opening tag"
+}
+
+test "takes hand-written lists" {
+    let sources = parse_opml("<opml version='2.0'><body>
+        <outline text='Folder'><outline text='A' xmlUrl=' https://a/feed ' /></outline>
+        <!-- <outline text='Off' xmlUrl='https://off/feed' /> -->
+        <outline text='A again' xmlUrl='https://a/feed' />
+        <outline xmlUrl='https://b/feed' htmlUrl='https://b/' />
+        <outline text='Not a feed' />
+    </body></opml>")?
+    assert sources == [
+        Source { title: "A", url: "https://a/feed", site: .None },
+        Source { title: "https://b/feed", url: "https://b/feed", site: .Some("https://b/") },
+    ]
+}
