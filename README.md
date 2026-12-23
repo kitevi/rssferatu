@@ -10,7 +10,7 @@
 
 No plugins. No themes. No accounts. No cloud. Your feeds belong in a file you can read, and you will like it that way.
 
-> **Status:** alive, barely. It reads your feeds, serves them as one page on `127.0.0.1:8080`, and updates itself from GitHub releases.
+> **Status:** alive, and feeding. It reads your feeds, applies their filter rules, serves what's left as one page on `127.0.0.1:8080`, and updates itself from GitHub releases.
 
 ## Install
 
