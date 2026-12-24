@@ -90,7 +90,7 @@ The news stays open to everyone who can reach the page, with its ★ marks. Maki
 
 You don't have to press Enter: the passphrase is sent as soon as it is complete, by a small script in here. For that, the page tells everyone how many characters it has, so don't choose a common word. After 10 wrong tries, nobody can try again until an hour after the first of them. Browsers that are already unlocked don't notice.
 
-Bookmarks are listed oldest first, by when you made them, and stay until you remove them, whatever becomes of the entry, its feed or your filters. A removed one can be put back for ten minutes. They live in `rssferatu.sqlite`, so back it up.
+Bookmarks are listed oldest entry first, and stay until you remove them, whatever becomes of the entry, its feed or your filters. A removed one can be put back for ten minutes. They live in `rssferatu.sqlite`, so back it up.
 
 rssferatu only answers on the machine it runs on. If you put a proxy in front of it to read elsewhere, use one with `https://`, or others can read the passphrase on its way. If others have accounts on that machine, `chmod 700` the folder, because the passphrase and your bookmarks are in it.
 

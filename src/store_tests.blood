@@ -145,11 +145,11 @@ test "keeps bookmarks whatever becomes of their entries, the oldest first" {
     provide { std.sys.MemFs } {
         assert on_day(5, [feed_of("blog", [entry_of("c", 3), entry_of("b", 2), entry_of("a", 1)])])? == "c 3, b 2, a 1"
         for (id, second) in [(2i64, 1i64), (3, 2), (1, 3), (2, 4)] { set_bookmark(STORE, id, true, 5 * DAY + second)? }
-        assert on_shelf(.Bookmarks)? == "b 2, c 3, a 1"
+        assert on_shelf(.Bookmarks)? == "a 1, b 2, c 3"
         // Even when the list no longer has the feed.
         for day in [6i64, 500] {
             assert on_day(day, [])? == ""
-            assert on_shelf(.Bookmarks)? == "b 2, c 3, a 1"
+            assert on_shelf(.Bookmarks)? == "a 1, b 2, c 3"
         }
     }
 }
@@ -191,7 +191,7 @@ test "lets a removed bookmark be put back in its place for ten minutes" {
         keep(STORE, mut feeds, true, 2_601)?
         assert stars()? == "b ★"
         set_bookmark(STORE, 1, true, 2_601)?
-        assert stars()? == "b ★, a ★"
+        assert stars()? == "a ★, b ★"
     }
 }
 

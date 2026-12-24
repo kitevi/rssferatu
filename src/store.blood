@@ -178,11 +178,11 @@ priv fn set_bookmark(path: str, id: i64, bookmarked: bool, now: i64) needs { std
     let _ = db.exec_params("UPDATE entries SET $change WHERE id = ?1", [.Int(id), .Int(now)])?
 }
 
-/// What `page` shows: the news newest first, the bookmarks oldest first.
+/// What `page` shows: the news newest first, the bookmarks oldest entry first.
 priv fn list(path: str, page: Page) -> Listing needs { std.sys.Fs } fails { bsqlite.Error } {
     let db = bsqlite.Database.open(path)?
     defer bsqlite.Database.close(move db)
-    let (time, on_shelf) = match page.shelf { .News => ("date", "shown = 1"), .Bookmarks => ("bookmarked", "bookmarked IS NOT NULL") }
+    let (time, on_shelf) = match page.shelf { .News => ("date", "shown = 1"), .Bookmarks => ("date", "bookmarked IS NOT NULL") }
     let (top, before, order) = if page.shelf == .Bookmarks {
         (page.from ?? Place { at: std.i64.MIN, id: 0 }, ">", "ASC")
     } else {
