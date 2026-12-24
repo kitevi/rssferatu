@@ -44,8 +44,8 @@ test "asks for the passphrase once, and then does what it was needed for" {
         defer std.sync.Shared.release_mutex(move state)
         provide { ReaderApp(state) } {
             set_bookmark(STORE, 1, true, -1)?
-            // Nobody learns what is bookmarked without it.
-            assert !text_of(http.call(.Get, "/")).contains("★")
+            // The news shows which entries are bookmarked, but changing them takes the passphrase.
+            assert text_of(http.call(.Get, "/")).contains(">★</button>")
             assert http.call(.Get, "/bookmarks").status == 403
 
             let asked = send("", "shelf=news&before=259200.9&add=2")
@@ -54,6 +54,8 @@ test "asks for the passphrase once, and then does what it was needed for" {
             assert !text_of(asked).contains(PASSPHRASE)
             let wrong = send("", "shelf=news&before=259200.9&add=2&passphrase=let+me+in")
             assert wrong.status == 403 && text_of(wrong).contains("That is not the passphrase.")
+            // The pending action is still in the form, so the next try carries it out.
+            for part in ["name=\"shelf\" value=\"news\"", "name=\"before\" value=\"259200.9\"", "name=\"add\" value=\"2\""] { assert text_of(wrong).contains(part) }
             assert stars()? == "a ★"
 
             let right = send("", "shelf=news&before=259200.9&add=2&$TYPED")

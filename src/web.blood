@@ -52,7 +52,6 @@ priv fn respond(mut state: State, req: http.Request) -> http.Response needs { st
     let page = Page { shelf, from: read_place(form_value(query, "before")) }
     if shelf == .Bookmarks && known is .None { return ask_passphrase(state, 403u16, "", Wish { page }) }
     let listing = try { list(state.store, page)? } catch { err => return store_trouble(err) }
-    if known is .None { for row in mut listing.rows { row.bookmarked = false } }
     let bookmarks = state.gate.passphrase is .Some(_)
     let reply = http.Response.html(200u16, list_page(page, listing, state.news, bookmarks))
         .with_header("Content-Security-Policy", list_policy(bookmarks))

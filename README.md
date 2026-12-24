@@ -86,7 +86,7 @@ Choose a passphrase in `rssferatu.toml`, restart, and every entry gets a ☆:
 passphrase = "..."  # at least 6 characters, above any [rewrite]
 ```
 
-The news stays open to everyone who can reach the page. Making, seeing and removing bookmarks takes the passphrase, once per browser. After that, a browser stays unlocked unless it stays away for 400 days. A new passphrase locks them all.
+The news stays open to everyone who can reach the page, with its ★ marks. Making or removing bookmarks, and the bookmarks page itself, takes the passphrase, once per browser. After that, a browser stays unlocked unless it stays away for 400 days. A new passphrase locks them all.
 
 You don't have to press Enter: the passphrase is sent as soon as it is complete, by a small script in here. For that, the page tells everyone how many characters it has, so don't choose a common word. After 10 wrong tries, nobody can try again until an hour after the first of them. Browsers that are already unlocked don't notice.
 
