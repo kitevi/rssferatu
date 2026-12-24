@@ -1,25 +1,28 @@
 namespace rssferatu
 
 /// The news is divided into these many hours, starting at local midnight, so the dividers fall at
-/// 00:00, 06:00, 12:00 and 18:00 wherever the reader is.
-priv const STRETCH_HOURS: u64 = 6
+/// 00:00 and 12:00 wherever the reader is.
+priv const STRETCH_HOURS: u64 = 12
 
 /// No colors of our own: the browser's follow the reader's light, dark or high-contrast choice, and
-/// its color for visited links marks what has been read.
+/// its color for visited links marks what has been read. Links lose their underline only where their
+/// place gives them away, because not everyone can tell the colors apart. The h1 is for screen readers
+/// alone, which go from heading to heading.
 priv const PAGE_STYLE: str = ":root { color-scheme: light dark; font: 1rem/1.5 system-ui, sans-serif; }
 body { max-width: 40rem; margin: 0 auto; padding: 1rem; }
+h1 { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 h2 { font-size: 1.25rem; }
 h2.when { display: flex; align-items: center; gap: .75rem; margin: 1.5rem 0 .25rem; font-size: .875rem; letter-spacing: .02em; text-align: center; }
 h2.when::before, h2.when::after { content: ''; flex: 1; border-top: 2px solid currentColor; }
 nav a { display: inline-block; padding: .75rem 1.5rem .75rem 0; }
-[aria-current] { font-weight: bold; }
+[aria-current], [role=alert] { font-weight: bold; }
 ul { list-style: none; margin: 0; padding: 0; }
 li { position: relative; display: grid; grid-template-columns: 1fr auto; padding: .75rem 0; overflow-wrap: anywhere; scroll-margin-top: 40vh; }
 li + li { border-top: 1px solid #8886; }
 li a::after { content: ''; position: absolute; inset: 0; }
 li p, footer p { grid-column: 1; margin: 0; font-size: .875rem; }
 li button { position: relative; grid-area: 1 / 2 / span 2; width: 3rem; min-height: 3rem; margin: -.25rem -.75rem -.25rem 0; border: 0; background: none; color: inherit; font-size: 1.5rem; cursor: pointer; }
-a:not(:hover, :focus) { text-decoration: none; }
+:is(nav, li) a:not(:hover, :focus) { text-decoration: none; }
 [type=password] { box-sizing: border-box; width: 100%; margin-bottom: 1rem; padding: .5rem; font: inherit; }
 form > button { padding: .5rem 1rem; font: inherit; }
 footer { margin-top: 2rem; }
@@ -36,18 +39,27 @@ input.addEventListener('input', () => {
 })
 "
 
-/// Keeps the reader in place when a bookmark form redirects back to the list.
+/// Keeps the reader in place when a bookmark form redirects back to the list. The star that was pressed
+/// gets the focus back, so that the keyboard goes on from there and a screen reader says what became of
+/// it. Its focus ring only shows if it did before, which it does not for a mouse. All this waits until
+/// the page is complete: just before that, Firefox still goes to the entry that was in the address.
 priv const RETURN_SCRIPT: str = "
 const key = 'rssferatu.scroll'
 addEventListener('submit', (event) => {
-  if (event.target.matches('form[method=post][action=bookmarks]')) sessionStorage.setItem(key, scrollY)
+  if (!event.target.matches('form[method=post][action=bookmarks]')) return
+  sessionStorage.setItem(key, JSON.stringify([scrollY, event.submitter.matches(':focus-visible')]))
 })
-const saved = sessionStorage.getItem(key)
-if (saved !== null) {
+const saved = JSON.parse(sessionStorage.getItem(key))
+if (saved) {
   sessionStorage.removeItem(key)
   if (location.hash.startsWith('#e')) {
+    const [y, focusVisible] = saved
+    const star = document.getElementById(location.hash.slice(1))?.querySelector('button')
     history.replaceState(null, '', location.pathname + location.search)
-    scrollTo(0, +saved)
+    addEventListener('DOMContentLoaded', () => {
+      star?.focus({ preventScroll: true, focusVisible })
+      scrollTo(0, y)
+    })
   }
 }
 "
@@ -56,7 +68,7 @@ if (saved !== null) {
 /// strangers, so nothing of theirs goes through `raw`.
 priv fn list_page(page: Page, listing: Listing, news: News, bookmarks: bool) -> http.SafeHtml needs { std.sys.Clock } {
     let first = page.from is .None
-    let html = begin_page(page.shelf, bookmarks)
+    let html = begin_page(page_title(page), page.shelf, bookmarks)
     let failing: Vec<Feed> = []
     if first && page.shelf == .News {
         failing = [feed.clone() for feed in news.feeds if feed.problem is .Some(_)]
@@ -66,7 +78,7 @@ priv fn list_page(page: Page, listing: Listing, news: News, bookmarks: bool) -> 
         let count = if failing.len() == 1 { "1 feed is" } else { "${failing.len()} feeds are" }
         html.raw("<p><a href=\"#problems\">$count not loading</a></p>\n")
     }
-    if first && page.shelf == .Bookmarks && listing.rows.is_empty() { push_text(mut html, "No bookmarks yet. The ☆ beside an entry makes one.") }
+    if first && page.shelf == .Bookmarks && listing.rows.is_empty() { push_text(mut html, "No bookmarks yet. The ☆ bookmark button beside an entry makes one.") }
     if !listing.rows.is_empty() {
         if bookmarks { begin_form(mut html, page) }
         if page.shelf == .News { push_news_rows(mut html, listing.rows, bookmarks) } else { push_rows(mut html, listing.rows, bookmarks) }
@@ -98,14 +110,16 @@ priv fn list_page(page: Page, listing: Listing, news: News, bookmarks: bool) -> 
     html.finish()
 }
 
-/// Asks for the passphrase, which has `length` characters, and keeps in mind what it is wanted for.
+/// Asks for the passphrase, which has `length` characters, and keeps in mind what it is wanted for. The
+/// field has the focus at once, so it also names the `trouble`: a screen reader starts there.
 priv fn passphrase_page(length: u64, trouble: str, wish: Wish) -> http.SafeHtml {
-    let html = begin_page(.Bookmarks, true)
+    let html = begin_page("Unlock bookmarks", .Bookmarks, true)
     begin_form(mut html, wish.page)
     if wish.entry is .Some(id) { push_hidden(mut html, if wish.bookmark { "add" } else { "remove" }, "$id") }
-    if !trouble.is_empty() { html.elem("p", [("role", "alert")], trouble) }
+    if !trouble.is_empty() { html.elem("p", [("role", "alert"), ("id", "trouble")], trouble) }
+    let state = if trouble.is_empty() { "aria-describedby=\"hint\"" } else { "aria-describedby=\"trouble hint\" aria-invalid=\"true\"" }
     html.raw("<label for=\"passphrase\">Passphrase</label>\n<p id=\"hint\">Asked only once in this browser, and sent as soon as it is complete.</p>\n")
-    html.raw("<input type=\"password\" id=\"passphrase\" name=\"passphrase\" data-length=\"$length\" autocomplete=\"current-password\" aria-describedby=\"hint\" required autofocus>\n")
+    html.raw("<input type=\"password\" id=\"passphrase\" name=\"passphrase\" data-length=\"$length\" autocomplete=\"current-password\" $state required autofocus>\n")
     html.raw("<button>Unlock</button>\n</form>\n<script>$PASSPHRASE_SCRIPT</script>\n</main>\n</body>\n</html>\n")
     html.finish()
 }
@@ -121,12 +135,20 @@ priv fn list_policy(bookmarks: bool) -> str {
     PAGE_POLICY
 }
 
+/// What a page of a list is called. Beyond the first, that is close to the link that leads there.
+priv fn page_title(page: Page) -> str {
+    match page.shelf {
+        .News => if page.from is .None { "News" } else { "Older news" },
+        .Bookmarks => if page.from is .None { "Bookmarks" } else { "Newer bookmarks" },
+    }
+}
+
 /// Everything up to the list. Only where there are bookmarks, there is a choice between two.
-priv fn begin_page(shelf: Shelf, bookmarks: bool) -> http.HtmlBuf {
+priv fn begin_page(title: str, shelf: Shelf, bookmarks: bool) -> http.HtmlBuf {
     let html = http.HtmlBuf.new()
     html.raw("<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n")
     html.raw("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n")
-    html.raw("<title>${if shelf == .Bookmarks { "Bookmarks - " } else { "" }}rssferatu</title>\n<style>\n$PAGE_STYLE</style>\n</head>\n<body>\n")
+    html.raw("<title>$title - rssferatu</title>\n<style>\n$PAGE_STYLE</style>\n</head>\n<body>\n")
     if bookmarks {
         html.raw("<nav aria-label=\"Lists\">")
         for (each, name) in [(Shelf.News, "News"), (Shelf.Bookmarks, "Bookmarks")] {
@@ -134,7 +156,7 @@ priv fn begin_page(shelf: Shelf, bookmarks: bool) -> http.HtmlBuf {
         }
         html.raw("</nav>\n")
     }
-    html.raw("<main>\n")
+    html.raw("<main>\n<h1>$title</h1>\n")
     html
 }
 
@@ -162,7 +184,7 @@ priv fn push_rows(mut html: http.HtmlBuf, rows: Vec<Row>, bookmarks: bool) needs
     html.raw("</ul>\n")
 }
 
-/// The news, cut at each six-hour stretch and headed with the stretch's time span.
+/// The news, cut into stretches of `STRETCH_HOURS`, each headed with its time span.
 priv fn push_news_rows(mut html: http.HtmlBuf, rows: Vec<Row>, bookmarks: bool) needs { std.sys.Clock } {
     let last = ""
     for row in rows {
@@ -179,12 +201,13 @@ priv fn push_news_rows(mut html: http.HtmlBuf, rows: Vec<Row>, bookmarks: bool) 
     if !last.is_empty() { html.raw("</ul>\n") }
 }
 
-/// The stretch that `at` belongs to: its local starting instant and the label for its heading.
+/// The stretch that `at` belongs to: its local starting instant and the label for its heading. The
+/// label says "to", because screen readers tend to pass over a dash.
 priv fn stretch_of(at: std.time.Timestamp) -> (str, str) needs { std.sys.Clock } {
     let local = here(at)
     let hour = hour_of(local) / STRETCH_HOURS * STRETCH_HOURS
     let start = "${std.time.format_civil(local, "%Y-%m-%d")}T${two(hour)}:00"
-    let label = "${std.time.format_civil(local, "%e %b %Y").trim()}, ${two(hour)}:00–${two(hour + STRETCH_HOURS)}:00"
+    let label = "${std.time.format_civil(local, "%e %b %Y").trim()}, ${two(hour)}:00 to ${two(hour + STRETCH_HOURS)}:00"
     (start, label)
 }
 

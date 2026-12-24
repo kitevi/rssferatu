@@ -13,11 +13,11 @@ test "lists entries with their source and date, and with stars where there are b
         let listing = Listing { rows: [row_of(7, "Linked", .Some("https://a/1"), true), row_of(5, "Not linked", .None, false)] }
         let linked = "<li id=\"e7\"><a href=\"https://a/1\" target=\"_blank\" rel=\"noopener\">Linked</a><p>Site &amp; Co, <time datetime=\"2026-12-23T12:00:00Z\">23 Dec 2026, 12:00</time></p>"
         let not_linked = "<li id=\"e5\"><span>Not linked</span><p>Site &amp; Co, <time datetime=\"2026-12-23T12:00:00Z\">23 Dec 2026, 12:00</time></p>"
-        let when = "<h2 class=\"when\"><time datetime=\"2026-12-23T12:00\">23 Dec 2026, 12:00–18:00</time></h2>\n"
+        let when = "<h2 class=\"when\"><time datetime=\"2026-12-23T12:00\">23 Dec 2026, 12:00 to 24:00</time></h2>\n"
         let plain = list_page(Page { shelf: .News }, listing, News {}, false).into_str()
-        assert plain.contains("<body>\n<main>\n$when<ul role=\"list\">\n$linked</li>\n$not_linked</li>\n</ul>\n</main>")
+        assert plain.contains("<body>\n<main>\n<h1>News</h1>\n$when<ul role=\"list\">\n$linked</li>\n$not_linked</li>\n</ul>\n</main>")
         let full = list_page(Page { shelf: .News, from: .Some(Place { at: 60, id: 9 }) }, listing, News {}, true).into_str()
-        assert full.contains("<nav aria-label=\"Lists\"><a href=\"./\" aria-current=\"true\">News</a><a href=\"bookmarks\">Bookmarks</a></nav>\n<main>
+        assert full.contains("<nav aria-label=\"Lists\"><a href=\"./\" aria-current=\"true\">News</a><a href=\"bookmarks\">Bookmarks</a></nav>\n<main>\n<h1>Older news</h1>
 <form method=\"post\" action=\"bookmarks\">\n<input type=\"hidden\" name=\"shelf\" value=\"news\">\n<input type=\"hidden\" name=\"before\" value=\"60.9\">\n$when<ul role=\"list\">
 $linked<button name=\"remove\" value=\"7\" aria-label=\"Bookmark: Linked\" aria-pressed=\"true\">★</button></li>
 $not_linked<button name=\"add\" value=\"5\" aria-label=\"Bookmark: Not linked\" aria-pressed=\"false\">☆</button></li>\n</ul>\n</form>\n")
@@ -65,12 +65,39 @@ test "links to the pages before and after" {
     }
 }
 
+test "says which page this is, in its title and its heading" {
+    provide { std.sys.Clock.Fixed } {
+        let place = Option.Some(Place { at: 60, id: 9 })
+        for (page, title) in [
+            (Page { shelf: .News }, "News"),
+            (Page { shelf: .News, from: place }, "Older news"),
+            (Page { shelf: .Bookmarks }, "Bookmarks"),
+            (Page { shelf: .Bookmarks, from: place }, "Newer bookmarks"),
+        ] {
+            let html = list_page(page, Listing {}, News {}, true).into_str()
+            assert html.contains("<title>$title - rssferatu</title>") && html.contains("<main>\n<h1>$title</h1>\n")
+        }
+        let asked = passphrase_page(6, "", Wish { page: Page { shelf: .News } }).into_str()
+        assert asked.contains("<title>Unlock bookmarks - rssferatu</title>") && asked.contains("<main>\n<h1>Unlock bookmarks</h1>\n")
+    }
+}
+
+test "says in the passphrase field what was wrong with the last try" {
+    let wish = Wish { page: Page { shelf: .Bookmarks } }
+    let asked = passphrase_page(6, "", wish).into_str()
+    assert asked.contains(" aria-describedby=\"hint\" required ")
+    assert !asked.contains("aria-invalid") && !asked.contains("role=\"alert\"")
+    let again = passphrase_page(6, "That is not the passphrase.", wish).into_str()
+    assert again.contains("<p role=\"alert\" id=\"trouble\">That is not the passphrase.</p>")
+    assert again.contains(" aria-describedby=\"trouble hint\" aria-invalid=\"true\" required ")
+}
+
 test "says on the first page of the news what is wrong" {
     provide { std.sys.Clock.Fixed } {
         let broken = Feed { problem: .Some("HTTP 404 Not Found"), channel: .Some("Good Work"), ..quiet("Videos") }
         let news = News { feeds: [quiet("fine"), broken], notices: ["Mind the list."] }
         let first = list_page(Page { shelf: .News }, Listing {}, news, true).into_str()
-        assert first.contains("<main>\n<p>Mind the list.</p>\n<p><a href=\"#problems\">1 feed is not loading</a></p>\n")
+        assert first.contains("<main>\n<h1>News</h1>\n<p>Mind the list.</p>\n<p><a href=\"#problems\">1 feed is not loading</a></p>\n")
         assert first.contains("<h2 id=\"problems\">Not loading</h2>\n<ul role=\"list\">\n<li>Good Work<p>HTTP 404 Not Found</p></li>\n</ul>")
         for page in [Page { shelf: .News, from: .Some(Place { at: 60, id: 9 }) }, Page { shelf: .Bookmarks }] {
             let other = list_page(page, Listing {}, news, true).into_str()
@@ -82,31 +109,33 @@ test "says on the first page of the news what is wrong" {
 test "says how to make a bookmark while there are none" {
     provide { std.sys.Clock.Fixed } {
         for (shelf, said) in [(Shelf.Bookmarks, true), (.News, false)] {
-            assert list_page(Page { shelf }, Listing {}, News {}, true).into_str().contains("<p>No bookmarks yet. The ☆ beside an entry makes one.</p>") == said
+            assert list_page(Page { shelf }, Listing {}, News {}, true).into_str().contains("<p>No bookmarks yet. The ☆ bookmark button beside an entry makes one.</p>") == said
         }
     }
 }
 
-test "separates the news into six-hour stretches" {
+test "separates the news into twelve-hour stretches" {
     provide { std.sys.Clock.Fixed } {
         let rows: Vec<Row> = [
-            row_at(4, "Late", "2026-12-23T17:59:00Z"),
-            row_at(3, "Noon", "2026-12-23T12:00:00Z"),
-            row_at(2, "Morning", "2026-12-23T06:00:00Z"),
+            row_at(5, "Late", "2026-12-23T23:59:00Z"),
+            row_at(4, "Noon", "2026-12-23T12:00:00Z"),
+            row_at(3, "Morning", "2026-12-23T11:59:00Z"),
+            row_at(2, "Midnight", "2026-12-23T00:00:00Z"),
             row_at(1, "Night", "2026-12-22T23:59:00Z"),
         ]
         let html = list_page(Page { shelf: .News }, Listing { rows: rows.clone() }, News {}, false).into_str()
         let parts = html.split("<h2 class=\"when\">")
         assert parts.len() == 4
-        assert parts[1].starts_with("<time datetime=\"2026-12-23T12:00\">23 Dec 2026, 12:00–18:00</time></h2>\n<ul role=\"list\">\n<li id=\"e4\">")
-        assert parts[1].contains("<li id=\"e3\">") && !parts[1].contains("<li id=\"e2\">")
-        assert parts[1].contains("<time datetime=\"2026-12-23T17:59:00Z\">23 Dec 2026, 17:59</time>")
-        assert parts[2].starts_with("<time datetime=\"2026-12-23T06:00\">23 Dec 2026, 06:00–12:00</time></h2>\n<ul role=\"list\">\n<li id=\"e2\">")
-        assert parts[3].starts_with("<time datetime=\"2026-12-22T18:00\">22 Dec 2026, 18:00–24:00</time></h2>\n<ul role=\"list\">\n<li id=\"e1\">")
+        assert parts[1].starts_with("<time datetime=\"2026-12-23T12:00\">23 Dec 2026, 12:00 to 24:00</time></h2>\n<ul role=\"list\">\n<li id=\"e5\">")
+        assert parts[1].contains("<li id=\"e4\">") && !parts[1].contains("<li id=\"e3\">")
+        assert parts[1].contains("<time datetime=\"2026-12-23T23:59:00Z\">23 Dec 2026, 23:59</time>")
+        assert parts[2].starts_with("<time datetime=\"2026-12-23T00:00\">23 Dec 2026, 00:00 to 12:00</time></h2>\n<ul role=\"list\">\n<li id=\"e3\">")
+        assert parts[2].contains("<li id=\"e2\">") && !parts[2].contains("<li id=\"e1\">")
+        assert parts[3].starts_with("<time datetime=\"2026-12-22T12:00\">22 Dec 2026, 12:00 to 24:00</time></h2>\n<ul role=\"list\">\n<li id=\"e1\">")
         let bookmarks = list_page(Page { shelf: .Bookmarks }, Listing { rows }, News {}, false).into_str()
         assert !bookmarks.contains("<h2 class=\"when\">")
-        assert bookmarks.contains("<ul role=\"list\">\n<li id=\"e4\">") && bookmarks.contains("<li id=\"e1\">")
-        assert bookmarks.contains("<time datetime=\"2026-12-23T17:59:00Z\">23 Dec 2026</time>")
+        assert bookmarks.contains("<ul role=\"list\">\n<li id=\"e5\">") && bookmarks.contains("<li id=\"e1\">")
+        assert bookmarks.contains("<time datetime=\"2026-12-23T23:59:00Z\">23 Dec 2026</time>")
     }
 }
 

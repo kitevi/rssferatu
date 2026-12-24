@@ -25,7 +25,7 @@ tar -xzf rssferatu_*_linux_amd64.tar.gz
 
 Put your feeds in `rssferatu.opml` beside the binary. An export from another reader works. Plain `http://` addresses work too, but nothing protects what they send.
 
-The page lists titles, sources, dates and times, newest first and 100 at a time, with a divider naming the time span every six hours. No article text and no images. With bookmarks on, one small inline script keeps your place when you press a star. Feeds go by their name in the list, except YouTube playlists called "Videos": those go by their channel.
+The page lists titles, sources, dates and times, newest first and 100 at a time, with a divider naming the time span every 12 hours. No article text and no images. With bookmarks on, one small inline script keeps your place when you press a star. Feeds go by their name in the list, except YouTube playlists called "Videos": those go by their channel.
 
 The list is read again every 10 minutes, and each feed is asked for news every hour. Break the file and the last good list stays in use, while the page says what is wrong.
 
