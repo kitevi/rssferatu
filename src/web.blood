@@ -45,7 +45,7 @@ priv fn first_state(store: str, passphrase: Option<str>) -> State
 
 priv fn respond(mut state: State, req: http.Request) -> http.Response needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
     let known = remembered(state.gate, req)
-    if req.route_id() == 2 { return obey(mut state, req, known is .Some(_)) }
+    if req.route_id() == 2 { return obey(mut state, req, known) }
     let shelf: Shelf = if req.route_id() == 0 { .News } else { .Bookmarks }
     if shelf == .Bookmarks && state.gate.passphrase is .None { return http.Response.status(404u16) }
     let query = http.Form.parse(std.text.from_utf8_lossy(req.query()))
@@ -60,17 +60,17 @@ priv fn respond(mut state: State, req: http.Request) -> http.Response needs { st
 }
 
 /// Does what a form asks for, if it comes with the passphrase or from a browser that is `known`.
-priv fn obey(mut state: State, req: http.Request, known: bool) -> http.Response needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+priv fn obey(mut state: State, req: http.Request, known: Option<bool>) -> http.Response needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
     if state.gate.passphrase is .None { return http.Response.status(404u16) }
     if !from_own_page(req) { return http.Response.text(403u16, "This form comes from another site. If it does not, the proxy in between has to keep the Host header.\n") }
     let form = http.Form.parse(std.text.from_utf8_lossy(req.body_bytes()))
     let wish = read_wish(form)
-    if !known {
+    if known is .None {
         let .Some(typed) = http.Form.get_cloned(form, "passphrase") else { return ask_passphrase(state, 403u16, "", wish) }
         match try_passphrase(mut state.gate, typed, std.sys.Clock.now()) {
             .Right => {},
             .Wrong => {
-                log_line("bookmarks: wrong passphrase, ${state.gate.wrong} of $MAX_WRONG_TRIES tries this hour")
+                log_line("bookmarks: wrong passphrase, ${state.gate.tries / TRY_UNIT} of $MAX_WRONG_TRIES tries left")
                 return ask_passphrase(state, 403u16, "That is not the passphrase.", wish)
             },
             .TooMany { minutes } => return ask_passphrase(state, 429u16, "Too many wrong tries. The next one is possible in $minutes min.", wish),
@@ -81,7 +81,7 @@ priv fn obey(mut state: State, req: http.Request, known: bool) -> http.Response 
         try { set_bookmark(state.store, id, wish.bookmark, unix_seconds(std.sys.Clock.wall()))? } catch { err => return store_trouble(err) }
         address.push("#e$id")
     }
-    let https = (req.header("Origin") ?? "").starts_with("https://")
+    let https = (req.header("Origin") ?? "").starts_with("https://") || (known ?? false)
     http.Response.empty(303u16).with_header("Location", address).with_header("Set-Cookie", remember(state.gate, https))
 }
 

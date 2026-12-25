@@ -1,8 +1,13 @@
 namespace rssferatu
 
-/// Enough for slips of the finger, and useless for guessing.
+/// Enough for slips of the finger, and useless for guessing. Spent tries refill at this many per
+/// hour, so a burst cannot be turned into one lockout after another.
 priv const MAX_WRONG_TRIES: u64 = 10
 priv const TRIES_PERIOD_MINUTES: u64 = 60
+/// Tries are counted in thousandths so refilling a partial try never rounds anything away.
+priv const TRY_UNIT: u64 = 1_000
+priv const MAX_TRIES: u64 = MAX_WRONG_TRIES * TRY_UNIT
+priv const MILLI_NS: u64 = TRIES_PERIOD_MINUTES * 60_000_000_000 / MAX_TRIES
 priv const COOKIE: str = "rssferatu"
 /// 400 days, the most that browsers allow.
 priv const COOKIE_SECONDS: u64 = 34_560_000
@@ -12,27 +17,33 @@ priv struct Gate {
     passphrase: Option<str> = .None,
     /// Random, and kept in the database, so that browsers stay remembered after a restart.
     secret: str = "",
-    wrong: u64 = 0,
-    /// When the first of these wrong tries was, by the monotonic clock.
-    since: u64 = 0,
+    /// Tries left in TRY_UNITs. Right tries pay too, so an empty bucket never tells a right guess from a wrong one.
+    tries: u64 = MAX_TRIES,
+    /// Monotonic time through which tries were credited. Unspent fractions stay here rather than being rounded off.
+    refilled_at: u64 = 0,
 }
 
 /// What came of trying a passphrase.
 @derive(Copy, Eq, Show)
 priv enum Try { Right, Wrong, TooMany { minutes: u64 } }
 
-/// Everyone's wrong tries count together: behind a proxy, all visitors come from the same address.
+/// Everyone's tries draw on one allowance: behind a proxy, all visitors come from the same address.
 priv fn try_passphrase(mut gate: Gate, typed: str, now: u64) -> Try {
-    let minutes = (now - gate.since) / 60_000_000_000
-    if minutes >= TRIES_PERIOD_MINUTES { gate.wrong = 0 }
-    if gate.wrong >= MAX_WRONG_TRIES { return .TooMany { minutes: TRIES_PERIOD_MINUTES - minutes } }
-    let right = gate.passphrase is .Some(passphrase) && std.crypto.ct_eq(std.bytes.of_str(one_line(typed)), std.bytes.of_str(passphrase))
-    if right {
-        gate.wrong = 0
-        return .Right
+    if now < gate.refilled_at {
+        gate.refilled_at = now
+    } else {
+        let earned = (now - gate.refilled_at) / MILLI_NS
+        gate.tries = std.num.min(MAX_TRIES, gate.tries + earned)
+        gate.refilled_at += earned * MILLI_NS
     }
-    if gate.wrong == 0 { gate.since = now }
-    gate.wrong += 1
+    if gate.tries < TRY_UNIT {
+        let wait_ns = (TRY_UNIT - gate.tries) * MILLI_NS
+        let minutes = (wait_ns + 59_999_999_999) / 60_000_000_000
+        return .TooMany { minutes }
+    }
+    gate.tries -= TRY_UNIT
+    let right = gate.passphrase is .Some(passphrase) && std.crypto.ct_eq(std.bytes.of_str(one_line(typed)), std.bytes.of_str(passphrase))
+    if right { return .Right }
     .Wrong
 }
 
@@ -56,8 +67,24 @@ priv fn cookie_key(gate: Gate) -> Vec<u8> { std.bytes.of_str("${gate.secret} ${g
 /// Whether `req` does not come from a page of another site. Cookies alone do not tell: to them, everything
 /// on this machine is one site, whatever its port. Programs that are not browsers send neither header.
 priv fn from_own_page(req: http.Request) -> bool {
-    if req.header("Sec-Fetch-Site") is .Some(site) { return site == "same-origin" || site == "none" }
-    let .Some(origin) = req.header("Origin") else { return true }
     let host = req.header("Host") ?? ""
-    origin == "https://$host" || origin == "http://$host"
+    let origin = req.header("Origin")
+    // A browser rebound from a stranger's plain-http name to 127.0.0.1 still sees itself as same-origin.
+    // Only loopback names, clients that name no host, and https pages behind a proxy count as our own.
+    if !loopback_host(host) && !(origin is .Some(o) && o == "https://$host") { return false }
+    if req.header("Sec-Fetch-Site") is .Some(site) { return site == "same-origin" || site == "none" }
+    let .Some(o) = origin else { return true }
+    o == "https://$host" || o == "http://$host"
+}
+
+priv fn loopback_host(host: str) -> bool {
+    if host == "" { return true }
+    if host.starts_with("[") {
+        let close = host.find("]") ?? 0
+        if close == 0 || host[0..close + 1] != "[::1]" { return false }
+        let rest = host[close + 1..host.len()]
+        return rest.is_empty() || rest.starts_with(":")
+    }
+    let name = std.text.ascii_lower_str(host.split(":")[0])
+    name == "localhost" || name == "127.0.0.1"
 }

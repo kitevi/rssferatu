@@ -103,29 +103,31 @@ test "remembers a browser across restarts, until the passphrase changes" {
     }
 }
 
-test "allows ten wrong tries an hour" {
+test "limits tries to ten at once, refilled one every six minutes" {
     provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Capture } {
         let state = std.sync.Shared.new_mutex(state_with(locked())?)
         defer std.sync.Shared.release_mutex(move state)
         provide { ReaderApp(state) } {
-            let known = cookie_from(send("", TYPED))
-            for _ in 0..9 { assert send("", "passphrase=guess").status == 403 }
-            // The right one starts the count again.
-            assert send("", TYPED).status == 303
-            for _ in 0..10 {
-                assert send("", "passphrase=guess").status == 403
-                std.sys.Clock.Test.advance(std.time.seconds(60))
-            }
-            // Now even that is refused, but not a browser that has given it before.
+            let known = "Cookie: ${remember(locked(), false).split(";")[0]}"
+            for _ in 0..10 { assert send("", "passphrase=guess").status == 403 }
+            // The allowance is spent: right and wrong look the same, but known browsers don't notice.
             assert send("", TYPED).status == 429
+            assert send("", "passphrase=guess").status == 429
             assert send(known, "add=1").status == 303
-            // The hour begins with the first wrong try.
-            std.sys.Clock.Test.advance(std.time.seconds(2_999))
-            assert text_of(send("", TYPED)).contains("The next one is possible in 1 min.")
-            std.sys.Clock.Test.advance(std.time.seconds(1))
+
+            // Wrong tries during lockout do not extend it. Halfway to a refill there is still none.
+            std.sys.Clock.Test.advance(std.time.seconds(180))
+            for _ in 0..20 { assert send("", "passphrase=guess").status == 429 }
+            assert send("", TYPED).status == 429
+            std.sys.Clock.Test.advance(std.time.seconds(180))
+
+            // Six minutes refill exactly one try, so wrong tries during lockout banked nothing.
+            assert send("", "passphrase=guess").status == 403
+            assert send("", TYPED).status == 429
+            std.sys.Clock.Test.advance(std.time.seconds(360))
             assert send("", TYPED).status == 303
             let logged = std.sys.Stdio.Capture.stderr_text()?
-            assert logged.contains("bookmarks: wrong passphrase, 10 of 10 tries this hour") && !logged.contains("guess")
+            assert logged.contains("bookmarks: wrong passphrase, 0 of 10 tries left") && !logged.contains("guess")
         }
     }
 }
@@ -147,6 +149,12 @@ test "takes no orders from other sites" {
                 ("Host: localhost:8080\r\nOrigin: http://localhost:8080", 303),
                 ("Host: news.example\r\nOrigin: https://news.example", 303),
                 ("Host: news.example\r\nOrigin: null", 403),
+                // DNS rebinding from a plain-http page that now resolves to this machine.
+                ("Host: attacker.test:8080\r\nOrigin: http://attacker.test:8080", 403),
+                ("Host: attacker.test:8080\r\nOrigin: http://attacker.test:8080\r\nSec-Fetch-Site: same-origin", 403),
+                ("Host: attacker.test:8080\r\nSec-Fetch-Site: same-origin", 403),
+                ("Host: 127.0.0.1:8080\r\nOrigin: http://127.0.0.1:8080", 303),
+                ("Host: [::1]:8080\r\nOrigin: http://[::1]:8080", 303),
             ] {
                 let reply = send("$known\r\n$headers", "add=1")
                 assert reply.status == status
@@ -205,5 +213,20 @@ test "starts with what is stored, and without bookmarks if they cannot be stored
         std.sys.Fs.write(STORE, std.bytes.of_str(std.text.repeat("not a database ", 100)))?
         assert first_state(STORE, .Some(PASSPHRASE))?.gate.passphrase is .None
         assert std.sys.Stdio.Capture.stderr_text()?.contains("bookmarks: off, because of rssferatu.sqlite: not a SQLite 3 database")
+    }
+}
+
+
+test "keeps Secure on a remembered https cookie on a post without Origin" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Capture } {
+        let state = std.sync.Shared.new_mutex(state_with(locked())?)
+        defer std.sync.Shared.release_mutex(move state)
+        provide { ReaderApp(state) } {
+            let known = "Cookie: ${remember(locked(), true).split(";")[0]}"
+            let reply = send(known, "add=1")
+            assert reply.status == 303
+            assert (reply.header("Set-Cookie") ?? "").ends_with("; Secure")
+            assert stars()? == "a ★"
+        }
     }
 }

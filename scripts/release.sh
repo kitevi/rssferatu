@@ -80,8 +80,8 @@ mkdir -p "$dist"
 
 host_arch=$(uname -m)
 case "$host_arch" in
-  x86_64|amd64) host_arch=amd64 ;;
-  aarch64|arm64) host_arch=arm64 ;;
+  x86_64|amd64) host_cpu=amd64 ;;
+  aarch64|arm64) host_cpu=arm64 ;;
 esac
 
 for spec in "amd64 x86_64-unknown-linux-musl" "arm64 aarch64-unknown-linux-musl"; do
@@ -91,8 +91,8 @@ for spec in "amd64 x86_64-unknown-linux-musl" "arm64 aarch64-unknown-linux-musl"
   echo "building $program $version for linux_$arch..."
   BLOOD_CPU=generic BLOOD_MUSL_SYSROOT="$musl_cache/linux_$arch" \
     "$blood_bin" build "$entry" --release --target "$triple" -o "$stage/$program"
-  if [ "$arch" = "$host_arch" ]; then
-    "$stage/$program" --version | tee /dev/stderr | grep -qF "$program $version ("
+  if [ "$arch" = "$host_cpu" ]; then
+    "$stage/$program" --version | tee /dev/stderr | grep -F "$program $version (" >/dev/null
   fi
   tar -C "$stage" -czf "$dist/${program}_${version}_linux_${arch}.tar.gz" "$program"
 done

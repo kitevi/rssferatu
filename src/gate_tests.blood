@@ -1,0 +1,72 @@
+namespace rssferatu
+
+priv const MIN_NS: u64 = 60_000_000_000
+
+test "passphrase tries refill exactly one every six minutes up to ten" {
+    let t0: u64 = 1_000_000_000
+    let gate = Gate { passphrase: .Some("six letters"), refilled_at: t0 }
+    for _ in 0..10 { assert try_passphrase(mut gate, "wrong guess", t0) == .Wrong }
+    // The burst is spent: right and wrong get the same answer until a token refills.
+    assert try_passphrase(mut gate, "six letters", t0) == .TooMany { minutes: 6 }
+    assert try_passphrase(mut gate, "wrong guess", t0 + 360 * 1_000_000_000 - 1) == .TooMany { minutes: 1 }
+    assert try_passphrase(mut gate, "six letters", t0 + 360 * 1_000_000_000) == .Right
+}
+
+test "flooding a spent allowance cannot bank tries or push its refill back" {
+    let gate = Gate { passphrase: .Some("six letters"), refilled_at: 1_000_000_000 }
+    let t0: u64 = 1_000_000_000
+    for _ in 0..10 { assert try_passphrase(mut gate, "wrong guess", t0) == .Wrong }
+    // Hammering the gate while it is empty spends nothing and moves nothing.
+    for _ in 0..500 { assert try_passphrase(mut gate, "wrong guess", t0) is .TooMany }
+    assert gate.tries == 0
+    assert gate.refilled_at == t0
+    // After six minutes only one try is there, never a fresh batch of ten.
+    assert try_passphrase(mut gate, "six letters", t0 + 6 * MIN_NS) == .Right
+    assert try_passphrase(mut gate, "six letters", t0 + 6 * MIN_NS) is .TooMany
+    // Unused fractional time is never rounded away by frequent calls.
+    let t = t0 + 6 * MIN_NS
+    let count: u64 = 0
+    while count < 5_999 {
+        t += 60_000_000
+        count += 1
+        let _ = try_passphrase(mut gate, "six letters", t)
+    }
+    assert t < t0 + 12 * MIN_NS
+    assert try_passphrase(mut gate, "six letters", t0 + 12 * MIN_NS) == .Right
+}
+
+test "loopback hosts admit only loopback names and addresses" {
+    for good in ["", "localhost", "LOCALHOST:8080", "127.0.0.1", "127.0.0.1:8080", "[::1]", "[::1]:8080"] {
+        assert loopback_host(good)
+    }
+    for bad in ["attacker.test", "attacker.test:8080", "localhost.evil.test", "127.0.0.1.evil.test", "[::1].evil.test", "[::1"] {
+        assert !loopback_host(bad)
+    }
+}
+
+test "hourly bursts of ten wrong guesses cannot lock the owner out for hours" {
+    let t0: u64 = 1_000_000_000
+    let gate = Gate { passphrase: .Some("open the crypt tonight"), refilled_at: t0 }
+    let t = t0
+    let worst_wait_minutes: u64 = 0
+    for hour in 0..5u64 {
+        // The attack from the report: 10 wrong tries each hour plus flood probes to re-anchor a lockout.
+        for _ in 0..10 { let _ = try_passphrase(mut gate, "wrong guess", t) }
+        for _ in 0..100 { let _ = try_passphrase(mut gate, "wrong guess", t) }
+        // Owner submits the right passphrase once a minute until it is let in.
+        let waited: u64 = 0
+        loop {
+            let got = try_passphrase(mut gate, "open the crypt tonight", t)
+            if got == .Right { break }
+            assert got is .TooMany
+            t += MIN_NS
+            waited += 1
+            assert waited < 60u64
+        }
+        if waited > worst_wait_minutes { worst_wait_minutes = waited }
+        let next_hour = t0 + (hour + 1u64) * TRIES_PERIOD_MINUTES * MIN_NS
+        if t < next_hour { t = next_hour } else { t = t + MIN_NS }
+    }
+    assert worst_wait_minutes <= 7u64
+}
+
