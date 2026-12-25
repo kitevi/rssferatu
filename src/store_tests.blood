@@ -42,6 +42,210 @@ test "dates an undated entry by when it turned up, and hides what was there befo
     }
 }
 
+test "shows undated entries that come after a feed's first read was empty" {
+    provide { std.sys.MemFs } {
+        assert undated_on_day(1, [])? == ""
+        assert undated_on_day(2, ["a"])? == "a 2"
+        assert undated_on_day(3, ["b", "a"])? == "b 3, a 2"
+        assert undated_on_day(9, ["b", "a"])? == "b 3, a 2"
+    }
+}
+
+/// The news page's visible entries as `title=day`, sorted.
+priv fn news_days() -> str needs { std.sys.Fs } fails { bsqlite.Error } {
+    let parts = ["${row.title}=${unix_seconds(row.date) / DAY}" for row in list(STORE, Page { shelf: .News })?.rows]
+    parts.sort()
+    std.text.join(parts, ",")
+}
+
+/// What `expected` says the news page shows, in the same form.
+priv fn expected_days(expected: Map<str, Option<i64>>) -> str {
+    let parts: Vec<str> = []
+    for title in ["a", "b", "c"] {
+        if expected.lookup(title) is .Some(.Some(day)) { parts.push("${title}=${day}") }
+    }
+    std.text.join(parts, ",")
+}
+
+/// One randomized sequence of feed reads, checked against the dates they imply.
+priv fn store_history_rounds(mut t: std.Tape) -> bool needs { std.sys.Fs } fails { bsqlite.Error } {
+    let expected = Map.new<str, Option<i64>>()
+    let read = false
+    let titles = ["a", "b", "c"]
+    let rounds: u64 = 1u64 + t.pick(4u64)
+    for round in 0..rounds {
+        let day: i64 = round.to_i64() + 1i64
+        if t.pick(5u64) == 0u64 {
+            let feeds: Vec<Feed> = [quiet("feed")]
+            keep(STORE, mut feeds, true, day * DAY)?
+        } else {
+            let entries: Vec<Entry> = []
+            for i in 0..3u64 {
+                let choice: u64 = t.pick(3u64)
+                if choice == 1u64 {
+                    entries.push(entry_of(titles[i].clone(), 0))
+                } else if choice == 2u64 {
+                    entries.push(entry_of(titles[i].clone(), 10i64 + i.to_i64()))
+                }
+            }
+            let feeds: Vec<Feed> = [feed_of("feed", entries)]
+            keep(STORE, mut feeds, true, day * DAY)?
+            for entry in entries {
+                if entry.published is .Some(at) {
+                    expected.insert(entry.guid.clone(), .Some(unix_seconds(at) / DAY))
+                } else if expected.lookup(entry.guid) is .None {
+                    expected.insert(entry.guid.clone(), if read { .Some(day) } else { .None })
+                }
+            }
+            read = true
+        }
+        let got = news_days()?
+        let want = expected_days(expected)
+        if got != want {
+            t.show("round", day)
+            t.show("want", want)
+            t.show("got", got)
+            return false
+        }
+    }
+    true
+}
+
+priv fn store_history_trial(mut t: std.Tape) -> bool {
+    provide { std.sys.MemFs } {
+        try { store_history_rounds(mut t)? } catch {
+            err => {
+                t.show("store_error", bsqlite.error_text(err))
+                false
+            }
+        }
+    }
+}
+
+test "property: store shows undated entries from reads after the first" {
+    verify.property(
+        name: "store_read_history",
+        seed: 0x5354_4f52_4555_4531u64,
+        trials: 32u64,
+        shrink_replays: 64u64,
+    ) { mut t => store_history_trial(mut t) }
+}
+
+/// One entry as the merge model keeps it, in whole days.
+@derive(Eq, Hash, Show)
+priv struct LedgerEntry { guid: str, title: str, link: Option<str>, date: Option<i64>, gone: Option<i64> }
+
+@derive(Eq, Hash, Show)
+priv struct LedgerState { day: u8, read: bool, initial: Vec<str>, entries: Vec<LedgerEntry> }
+
+@derive(Copy, Eq, Show)
+priv enum LedgerAct { Empty, UndatedA, UndatedB, UndatedAB, DatedA, Mixed }
+
+@derive(Copy)
+priv struct LedgerModel {}
+
+priv fn ledger_entries(a: LedgerAct) -> Vec<Entry> {
+    match a {
+        LedgerAct.Empty => [],
+        LedgerAct.UndatedA => [entry_of("a", 0)],
+        LedgerAct.UndatedB => [entry_of("b", 0)],
+        LedgerAct.UndatedAB => [entry_of("a", 0), entry_of("b", 0)],
+        LedgerAct.DatedA => [entry_of("a", 50)],
+        LedgerAct.Mixed => [entry_of("a", 0), entry_of("b", 50)],
+    }
+}
+
+priv fn ledger_of_stored(item: Stored) -> LedgerEntry {
+    let date: Option<i64> = if item.entry.published is .Some(at) { .Some(unix_seconds(at) / DAY) } else { .None }
+    LedgerEntry { guid: item.entry.guid.clone(), title: item.entry.title.clone(), link: item.entry.link.clone(), date, gone: item.gone }
+}
+
+impl verify.Named<LedgerAct> for LedgerModel {
+    fn action_name(_m: Self, a: LedgerAct) -> str {
+        match a {
+            LedgerAct.Empty => "read empty",
+            LedgerAct.UndatedA => "read undated a",
+            LedgerAct.UndatedB => "read undated b",
+            LedgerAct.UndatedAB => "read undated a and b",
+            LedgerAct.DatedA => "read dated a",
+            LedgerAct.Mixed => "read undated a and dated b",
+        }
+    }
+}
+
+impl verify.Model<LedgerState, LedgerAct> for LedgerModel {
+    fn init(_m: Self, mut out: Vec<LedgerState>) {
+        out.push(LedgerState { day: 0u8, read: false, initial: [], entries: [] })
+    }
+
+    fn actions(_m: Self, s: LedgerState, mut out: Vec<LedgerAct>) {
+        if s.day >= 3u8 { return }
+        out.push(LedgerAct.Empty)
+        out.push(LedgerAct.UndatedA)
+        out.push(LedgerAct.UndatedB)
+        out.push(LedgerAct.UndatedAB)
+        out.push(LedgerAct.DatedA)
+        out.push(LedgerAct.Mixed)
+    }
+
+    fn step(_m: Self, s: LedgerState, a: LedgerAct) -> Option<LedgerState> {
+        if s.day >= 3u8 { return .None }
+        let before = s.day
+        let read = s.read
+        let now: i64 = before.to_i64() + 1i64
+        let entries = ledger_entries(a)
+        let initial: Vec<str> = if read {
+            s.initial.clone()
+        } else {
+            [entries[i].guid.clone() for i in 0..entries.len()]
+        }
+        let stored: Vec<Stored> = []
+        for i in 0..s.entries.len() {
+            let item = s.entries[i].clone()
+            let published: Option<std.time.Timestamp> = if item.date is .Some(kept_day) {
+                .Some(std.time.Timestamp { ns: kept_day * DAY * 1_000_000_000 })
+            } else {
+                .None
+            }
+            stored.push(Stored {
+                gone: item.gone,
+                entry: Entry { guid: item.guid.clone(), title: item.title.clone(), link: item.link.clone(), published },
+            })
+        }
+        let feed = Feed { source: Source { title: "feed", url: "https://feed/feed", site: .Some("https://feed/") } }
+        let first_read = !read && stored.is_empty()
+        merge(mut stored, feed, entries, now, first_read)
+        let kept: Vec<LedgerEntry> = []
+        for i in 0..stored.len() { kept.push(ledger_of_stored(stored[i].clone())) }
+        .Some(LedgerState { day: before + 1u8, read: true, initial, entries: kept })
+    }
+
+    fn check(_m: Self, s: LedgerState, mut broken: Vec<verify.FailureId>) {
+        let hidden = false
+        for i in 0..s.entries.len() {
+            if s.entries[i].date is .None {
+                let from_first_read = false
+                for j in 0..s.initial.len() {
+                    if s.initial[j] == s.entries[i].guid { from_first_read = true }
+                }
+                if !from_first_read { hidden = true }
+            }
+        }
+        if hidden {
+            broken.push(verify.FailureId.invariant("later-undated-entry", verify.FailureKind.Custom("hidden")))
+        }
+    }
+}
+
+test "model: store dates every undated entry after a feed's first read" {
+    let found = verify.spec<LedgerModel, LedgerState, LedgerAct>(LedgerModel {}).try_explore(.{ name: "store_ledger" })
+    if found.verdict is verify.Proof.Proved { stats: verify.ProofStats.Graph { states, .. } } {
+        assert states > 1u64
+    } else {
+        assert false
+    }
+}
+
 test "goes by the date that a feed gives, as long as it gives one" {
     provide { std.sys.MemFs } {
         assert on_day(9, [feed_of("blog", [entry_of("b", 0), entry_of("a", 3)])])? == "a 3"

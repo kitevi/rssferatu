@@ -33,6 +33,7 @@ priv const TABLES: str = "CREATE TABLE IF NOT EXISTS entries (
     UNIQUE (feed, guid)
 );
 CREATE INDEX IF NOT EXISTS shown_entries ON entries (shown, date);
+CREATE TABLE IF NOT EXISTS feeds (url TEXT PRIMARY KEY NOT NULL);
 CREATE TABLE IF NOT EXISTS secret (id INTEGER PRIMARY KEY CHECK (id = 1), value TEXT NOT NULL);"
 
 priv const WRITE_ENTRY: str = "INSERT INTO entries (id, feed, guid, source, title, link, date, shown, gone, author, tags, comments, content)
@@ -89,7 +90,11 @@ priv fn keep(path: str, mut feeds: Vec<Feed>, listed: bool, now: i64) needs { st
 priv fn update(mut db: bsqlite.Database, feed: Feed, now: i64) needs { std.sys.Fs } fails { bsqlite.Error } {
     let before = stored_of(mut db, feed.source.url)?
     let after = before.clone()
-    if feed.fresh is .Some(entries) { merge(mut after, feed, entries, now) }
+    if feed.fresh is .Some(entries) {
+        let first_read = before.is_empty() && !feed_read(mut db, feed.source.url)?
+        merge(mut after, feed, entries, now, first_read)
+        let _ = db.exec_params("INSERT OR IGNORE INTO feeds (url) VALUES (?1)", [sql_text(feed.source.url)])?
+    }
     // Broken rules keep nothing.
     let filter = try { Option.Some(read_rules(feed.source.rules, now)?) } catch { RuleError { .. } => .None }
     for item in mut after {
@@ -108,9 +113,16 @@ priv fn update(mut db: bsqlite.Database, feed: Feed, now: i64) needs { std.sys.F
     }
 }
 
-/// Brings what is `stored` of `feed` in line with `entries`, which is all it has now.
-priv fn merge(mut stored: Vec<Stored>, feed: Feed, entries: Vec<Entry>, now: i64) {
-    let first_seen: Option<std.time.Timestamp> = if stored.is_empty() { .None } else { .Some(std.time.Timestamp { ns: now * 1_000_000_000 }) }
+/// Whether `url` has been read before, even if that read brought nothing.
+priv fn feed_read(mut db: bsqlite.Database, url: str) -> bool needs { std.sys.Fs } fails { bsqlite.Error } {
+    let rows = db.query_params("SELECT 1 FROM feeds WHERE url = ?1", [sql_text(url)])?.rows
+    !rows.is_empty()
+}
+
+/// Brings what is `stored` of `feed` in line with `entries`, which is all it has now. On the first
+/// read, undated entries stay hidden; after it, they are dated by `now`.
+priv fn merge(mut stored: Vec<Stored>, feed: Feed, entries: Vec<Entry>, now: i64, first_read: bool) {
+    let first_seen: Option<std.time.Timestamp> = if first_read { .None } else { .Some(std.time.Timestamp { ns: now * 1_000_000_000 }) }
     let places = Map.new<str, u64>()
     for i in 0..stored.len() { places.insert(stored[i].entry.guid.clone(), i) }
     let current = Set.new<str>()
