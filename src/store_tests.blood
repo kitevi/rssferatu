@@ -461,3 +461,28 @@ test "keeps what a feed has sent until it is stored" {
         assert feeds[0].fresh is .None
     }
 }
+
+test "stores one item for a guid repeated within a single read" {
+    provide { std.sys.MemFs } {
+        let one = Entry { guid: "same", ..entry_of("a", 3) }
+        let two = Entry { guid: "same", ..entry_of("b", 4) }
+        assert on_day(5, [feed_of("blog", [one, two])])? == "a 3"
+        let db = bsqlite.Database.open(STORE)?
+        defer bsqlite.Database.close(move db)
+        assert stored_of(mut db, "https://blog/feed")?.len() == 1
+    }
+}
+
+test "merges a large feed of same-titled entries without quadratic work" {
+    let count: u64 = 60_000
+    let entries: Vec<Entry> = []
+    for i in 0..count {
+        entries.push(Entry { guid: "guid-${i}", title: "Same", link: .Some("https://example.com/${i}"), published: .None, content: "" })
+    }
+    let feed = Feed { source: Source { title: "blog", url: "https://blog/feed", site: .None }, fresh: .Some(entries.clone()) }
+    let stored: Vec<Stored> = []
+    merge(mut stored, feed, entries, 1_000_000, true)
+    assert stored.len() == count
+    let seen = Set.new<str>()
+    for item in stored { assert seen.insert(item.entry.guid.clone()) }
+}

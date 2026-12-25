@@ -124,15 +124,33 @@ priv fn feed_read(mut db: bsqlite.Database, url: str) -> bool needs { std.sys.Fs
 priv fn merge(mut stored: Vec<Stored>, feed: Feed, entries: Vec<Entry>, now: i64, first_read: bool) {
     let first_seen: Option<std.time.Timestamp> = if first_read { .None } else { .Some(std.time.Timestamp { ns: now * 1_000_000_000 }) }
     let places = Map.new<str, u64>()
-    for i in 0..stored.len() { places.insert(stored[i].entry.guid.clone(), i) }
     let current = Set.new<str>()
     for entry in entries { current.insert(entry.guid.clone()) }
+    // Only items whose stored guid the feed no longer uses can be a rename, and each is matched at most
+    // once per merge. Buckets hold them in index order, so a lookup takes the first unclaimed match.
+    let queues = Map.new<str, u64>()
+    let buckets: Vec<std.BTreeSet<u64>> = []
+    let consumed: Vec<bool> = []
+    for i in 0..stored.len() {
+        let guid = stored[i].entry.guid.clone()
+        places.insert(guid.clone(), i)
+        let gone_from_feed = current.contains(guid)
+        consumed.push(gone_from_feed)
+        if gone_from_feed { continue }
+        queue_add(mut queues, mut buckets, undated_key(stored[i].entry.title, stored[i].entry.link), i)
+        if stored[i].entry.published is .Some(at) {
+            queue_add(mut queues, mut buckets, dated_key(stored[i].entry.title, at), i)
+        }
+    }
     // Backwards, because of two entries with the same date, a page shows the one stored last first.
     for i in 0..entries.len() {
         let entry = entries[entries.len() - 1 - i].clone()
         if entry.link is .None { entry.link = feed.source.site.clone() }
-        let place = places.lookup(entry.guid) ?? renamed(stored, entry, current) ?? stored.len()
+        let key = rename_key(entry)
+        let place = places.lookup(entry.guid) ?? renamed(mut queues, mut buckets, key, consumed) ?? stored.len()
         if place == stored.len() { stored.push(Stored { entry: Entry { published: first_seen, ..entry.clone() } }) }
+        if place < consumed.len() { consumed[place] = true }
+        places.insert(entry.guid.clone(), place)
         if entry.published is .None { entry.published = stored[place].entry.published }
         stored[place].entry = move entry
         stored[place].gone = .None
@@ -140,15 +158,37 @@ priv fn merge(mut stored: Vec<Stored>, feed: Feed, entries: Vec<Entry>, now: i64
     for item in mut stored { if item.gone is .None && !current.contains(item.entry.guid) { item.gone = .Some(now) } }
 }
 
-/// Where the same entry is stored under a guid that its feed no longer uses. It is the same if it has the
-/// title and the date of `entry` or, without a date, its title and link.
-priv fn renamed(stored: Vec<Stored>, entry: Entry, current: Set<str>) -> Option<u64> {
-    for i in 0..stored.len() {
-        if stored[i].entry.title != entry.title || current.contains(stored[i].entry.guid) { continue }
-        let same = if entry.published is .Some(_) { stored[i].entry.published == entry.published } else { stored[i].entry.link == entry.link }
-        if same { return .Some(i) }
+/// Where the same entry is stored under a guid that its feed no longer uses: the first unclaimed item
+/// in its key's bucket. Its title and date (or link) match by the bucket's key.
+priv fn renamed(mut queues: Map<str, u64>, mut buckets: Vec<std.BTreeSet<u64>>, key: str, consumed: Vec<bool>) -> Option<u64> {
+    let b = queues.lookup(key) ?? return .None
+    let found: Option<u64> = .None
+    while found is .None && !buckets[b].is_empty() {
+        let candidate = buckets[b].pop_first() ?? continue
+        if !consumed[candidate] { found = .Some(candidate) }
     }
-    .None
+    found
+}
+
+priv fn rename_key(entry: Entry) -> str {
+    if entry.published is .Some(at) { dated_key(entry.title, at) } else { undated_key(entry.title, entry.link) }
+}
+
+priv fn undated_key(title: str, link: Option<str>) -> str {
+    let tail = match link { .Some(url) => "1:${url.len()}:${url}", .None => "0" }
+    "u${title.len()}:${title}${tail}"
+}
+
+priv fn dated_key(title: str, date: std.time.Timestamp) -> str { "d${title.len()}:${title}${date.ns}" }
+
+priv fn queue_add(mut queues: Map<str, u64>, mut buckets: Vec<std.BTreeSet<u64>>, key: str, index: u64) {
+    let b = if queues.lookup(key) is .Some(found) { found } else {
+        let next = buckets.len()
+        buckets.push(std.BTreeSet.new<u64>())
+        queues.insert(key.clone(), next)
+        next
+    }
+    let _ = buckets[b].insert(index)
 }
 
 /// Everything stored of the feed at `url`.
