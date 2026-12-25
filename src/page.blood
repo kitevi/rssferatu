@@ -66,62 +66,62 @@ if (saved) {
 
 /// A page of a list. The first page of the news also says what is wrong. Titles and addresses come from
 /// strangers, so nothing of theirs goes through `raw`.
-priv fn list_page(page: Page, listing: Listing, news: News, bookmarks: bool) -> http.SafeHtml needs { std.sys.Clock } {
+priv fn list_page(page: Page, listing: Listing, news: News, bookmarks: bool) -> html.Html needs { std.sys.Clock } {
     let first = page.from is .None
-    let html = begin_page(page_title(page), page.shelf, bookmarks)
+    let out = begin_page(page_title(page), page.shelf, bookmarks)
     let failing: Vec<Feed> = []
     if first && page.shelf == .News {
         failing = [feed.clone() for feed in news.feeds if feed.problem is .Some(_)]
-        for notice in news.notices { push_text(mut html, notice) }
+        for notice in news.notices { push_text(mut out, notice) }
     }
     if !failing.is_empty() {
         let count = if failing.len() == 1 { "1 feed is" } else { "${failing.len()} feeds are" }
-        html.raw("<p><a href=\"#problems\">$count not loading</a></p>\n")
+        out.raw_trusted("<p><a href=\"#problems\">$count not loading</a></p>\n")
     }
-    if first && page.shelf == .Bookmarks && listing.rows.is_empty() { push_text(mut html, "No bookmarks yet. The ☆ bookmark button beside an entry makes one.") }
+    if first && page.shelf == .Bookmarks && listing.rows.is_empty() { push_text(mut out, "No bookmarks yet. The ☆ bookmark button beside an entry makes one.") }
     if !listing.rows.is_empty() {
-        if bookmarks { begin_form(mut html, page) }
-        if page.shelf == .News { push_news_rows(mut html, listing.rows, bookmarks) } else { push_rows(mut html, listing.rows, bookmarks) }
-        if bookmarks { html.raw("</form>\n") }
+        if bookmarks { begin_form(mut out, page) }
+        if page.shelf == .News { push_news_rows(mut out, listing.rows, bookmarks) } else { push_rows(mut out, listing.rows, bookmarks) }
+        if bookmarks { out.raw_trusted("</form>\n") }
     }
     if !first || listing.next is .Some(_) {
-        html.raw("<nav aria-label=\"Pages\">")
+        out.raw_trusted("<nav aria-label=\"Pages\">")
         let (back, forward) = match page.shelf { .News => ("Newest", "Older"), .Bookmarks => ("Oldest", "Newer") }
-        if !first { html.elem("a", [("href", page_address(Page { shelf: page.shelf }))], back) }
-        if listing.next is .Some(_) { html.elem("a", [("href", page_address(Page { shelf: page.shelf, from: listing.next }))], forward) }
-        html.raw("</nav>\n")
+        if !first { out.element("a", [("href", page_address(Page { shelf: page.shelf }))], back) }
+        if listing.next is .Some(_) { out.element("a", [("href", page_address(Page { shelf: page.shelf, from: listing.next }))], forward) }
+        out.raw_trusted("</nav>\n")
     }
     if !failing.is_empty() {
-        html.raw("<h2 id=\"problems\">Not loading</h2>\n<ul role=\"list\">\n")
+        out.raw_trusted("<h2 id=\"problems\">Not loading</h2>\n<ul role=\"list\">\n")
         for feed in failing {
-            html.raw("<li>")
-            html.text(name_of(feed))
-            html.elem("p", [], feed.problem ?? "")
-            html.raw("</li>\n")
+            out.raw_trusted("<li>")
+            out.text(name_of(feed))
+            out.element("p", [], feed.problem ?? "")
+            out.raw_trusted("</li>\n")
         }
-        html.raw("</ul>\n")
+        out.raw_trusted("</ul>\n")
     }
-    html.raw("</main>\n<footer>\n")
-    if last_answer(news.feeds) is .Some(at) { push_text(mut html, "Updated ${std.time.format_civil(here(at), "%e %b %Y, %H:%M").trim()}") }
-    push_text(mut html, build_info())
-    html.raw("</footer>\n")
-    if bookmarks { html.raw("<script>$RETURN_SCRIPT</script>\n") }
-    html.raw("</body>\n</html>\n")
-    html.finish()
+    out.raw_trusted("</main>\n<footer>\n")
+    if last_answer(news.feeds) is .Some(at) { push_text(mut out, "Updated ${std.time.format_civil(here(at), "%e %b %Y, %H:%M").trim()}") }
+    push_text(mut out, build_info())
+    out.raw_trusted("</footer>\n")
+    if bookmarks { out.raw_trusted("<script>$RETURN_SCRIPT</script>\n") }
+    out.raw_trusted("</body>\n</html>\n")
+    out.finish()
 }
 
 /// Asks for the passphrase, which has `length` characters, and keeps in mind what it is wanted for. The
 /// field has the focus at once, so it also names the `trouble`: a screen reader starts there.
-priv fn passphrase_page(length: u64, trouble: str, wish: Wish) -> http.SafeHtml {
-    let html = begin_page("Unlock bookmarks", .Bookmarks, true)
-    begin_form(mut html, wish.page)
-    if wish.entry is .Some(id) { push_hidden(mut html, if wish.bookmark { "add" } else { "remove" }, "$id") }
-    if !trouble.is_empty() { html.elem("p", [("role", "alert"), ("id", "trouble")], trouble) }
+priv fn passphrase_page(length: u64, trouble: str, wish: Wish) -> html.Html {
+    let out = begin_page("Unlock bookmarks", .Bookmarks, true)
+    begin_form(mut out, wish.page)
+    if wish.entry is .Some(id) { push_hidden(mut out, if wish.bookmark { "add" } else { "remove" }, "$id") }
+    if !trouble.is_empty() { out.element("p", [("role", "alert"), ("id", "trouble")], trouble) }
     let state = if trouble.is_empty() { "aria-describedby=\"hint\"" } else { "aria-describedby=\"trouble hint\" aria-invalid=\"true\"" }
-    html.raw("<label for=\"passphrase\">Passphrase</label>\n<p id=\"hint\">Asked only once in this browser, and sent as soon as it is complete.</p>\n")
-    html.raw("<input type=\"password\" id=\"passphrase\" name=\"passphrase\" data-length=\"$length\" autocomplete=\"current-password\" $state required autofocus>\n")
-    html.raw("<button>Unlock</button>\n</form>\n<script>$PASSPHRASE_SCRIPT</script>\n</main>\n</body>\n</html>\n")
-    html.finish()
+    out.raw_trusted("<label for=\"passphrase\">Passphrase</label>\n<p id=\"hint\">Asked only once in this browser, and sent as soon as it is complete.</p>\n")
+    out.raw_trusted("<input type=\"password\" id=\"passphrase\" name=\"passphrase\" data-length=\"$length\" autocomplete=\"current-password\" $state required autofocus>\n")
+    out.raw_trusted("<button>Unlock</button>\n</form>\n<script>$PASSPHRASE_SCRIPT</script>\n</main>\n</body>\n</html>\n")
+    out.finish()
 }
 
 /// Allows the script of the passphrase page, and only exactly that one.
@@ -144,61 +144,61 @@ priv fn page_title(page: Page) -> str {
 }
 
 /// Everything up to the list. Only where there are bookmarks, there is a choice between two.
-priv fn begin_page(title: str, shelf: Shelf, bookmarks: bool) -> http.HtmlBuf {
-    let html = http.HtmlBuf.new()
-    html.raw("<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n")
-    html.raw("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n")
-    html.raw("<title>$title - rssferatu</title>\n<style>\n$PAGE_STYLE</style>\n</head>\n<body>\n")
+priv fn begin_page(title: str, shelf: Shelf, bookmarks: bool) -> html.Buffer {
+    let out = html.Buffer.new()
+    out.raw_trusted("<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n")
+    out.raw_trusted("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n")
+    out.raw_trusted("<title>$title - rssferatu</title>\n<style>\n$PAGE_STYLE</style>\n</head>\n<body>\n")
     if bookmarks {
-        html.raw("<nav aria-label=\"Lists\">")
+        out.raw_trusted("<nav aria-label=\"Lists\">")
         for (each, name) in [(Shelf.News, "News"), (Shelf.Bookmarks, "Bookmarks")] {
-            html.raw("<a href=\"${page_address(Page { shelf: each })}\"${if each == shelf { " aria-current=\"true\"" } else { "" }}>$name</a>")
+            out.raw_trusted("<a href=\"${page_address(Page { shelf: each })}\"${if each == shelf { " aria-current=\"true\"" } else { "" }}>$name</a>")
         }
-        html.raw("</nav>\n")
+        out.raw_trusted("</nav>\n")
     }
-    html.raw("<main>\n<h1>$title</h1>\n")
-    html
+    out.raw_trusted("<main>\n<h1>$title</h1>\n")
+    out
 }
 
 /// Begins a form that leads back to `page`.
-priv fn begin_form(mut html: http.HtmlBuf, page: Page) {
-    html.raw("<form method=\"post\" action=\"bookmarks\">\n")
-    push_hidden(mut html, "shelf", if page.shelf == .News { "news" } else { "bookmarks" })
-    if page.from is .Some(place) { push_hidden(mut html, "before", write_place(place)) }
+priv fn begin_form(mut out: html.Buffer, page: Page) {
+    out.raw_trusted("<form method=\"post\" action=\"bookmarks\">\n")
+    push_hidden(mut out, "shelf", if page.shelf == .News { "news" } else { "bookmarks" })
+    if page.from is .Some(place) { push_hidden(mut out, "before", write_place(place)) }
 }
 
-priv fn push_hidden(mut html: http.HtmlBuf, name: str, value: str) {
-    html.open("input", [("type", "hidden"), ("name", name.clone()), ("value", value.clone())])
-    html.raw("\n")
+priv fn push_hidden(mut out: html.Buffer, name: str, value: str) {
+    out.void_element("input", [("type", "hidden"), ("name", name.clone()), ("value", value.clone())])
+    out.raw_trusted("\n")
 }
 
-priv fn push_text(mut html: http.HtmlBuf, text: str) {
-    html.elem("p", [], text)
-    html.raw("\n")
+priv fn push_text(mut out: html.Buffer, text: str) {
+    out.element("p", [], text)
+    out.raw_trusted("\n")
 }
 
 // Safari stops calling a list without bullets a list, unless it is told.
-priv fn push_rows(mut html: http.HtmlBuf, rows: Vec<Row>, bookmarks: bool) needs { std.sys.Clock } {
-    html.raw("<ul role=\"list\">\n")
-    for row in rows { push_row(mut html, row, bookmarks, false) }
-    html.raw("</ul>\n")
+priv fn push_rows(mut out: html.Buffer, rows: Vec<Row>, bookmarks: bool) needs { std.sys.Clock } {
+    out.raw_trusted("<ul role=\"list\">\n")
+    for row in rows { push_row(mut out, row, bookmarks, false) }
+    out.raw_trusted("</ul>\n")
 }
 
 /// The news, cut into stretches of `STRETCH_HOURS`, each headed with its time span.
-priv fn push_news_rows(mut html: http.HtmlBuf, rows: Vec<Row>, bookmarks: bool) needs { std.sys.Clock } {
+priv fn push_news_rows(mut out: html.Buffer, rows: Vec<Row>, bookmarks: bool) needs { std.sys.Clock } {
     let last = ""
     for row in rows {
         let (start, label) = stretch_of(row.date)
         if start != last {
-            if !last.is_empty() { html.raw("</ul>\n") }
-            html.raw("<h2 class=\"when\">")
-            html.elem("time", [("datetime", start.clone())], label)
-            html.raw("</h2>\n<ul role=\"list\">\n")
+            if !last.is_empty() { out.raw_trusted("</ul>\n") }
+            out.raw_trusted("<h2 class=\"when\">")
+            out.element("time", [("datetime", start.clone())], label)
+            out.raw_trusted("</h2>\n<ul role=\"list\">\n")
             last = start
         }
-        push_row(mut html, row, bookmarks, true)
+        push_row(mut out, row, bookmarks, true)
     }
-    if !last.is_empty() { html.raw("</ul>\n") }
+    if !last.is_empty() { out.raw_trusted("</ul>\n") }
 }
 
 /// The stretch that `at` belongs to: its local starting instant and the label for its heading. The
@@ -216,23 +216,23 @@ priv fn hour_of(local: std.time.DateTime) -> u64 {
     std.num.parse_u64(std.time.format_civil(local, "%H")) ?? 0
 }
 
-priv fn push_row(mut html: http.HtmlBuf, row: Row, bookmarks: bool, with_time: bool) needs { std.sys.Clock } {
-    html.raw("<li id=\"e${row.id}\">")
+priv fn push_row(mut out: html.Buffer, row: Row, bookmarks: bool, with_time: bool) needs { std.sys.Clock } {
+    out.raw_trusted("<li id=\"e${row.id}\">")
     match row.link {
-        .Some(url) => html.elem("a", [("href", url.clone()), ("target", "_blank"), ("rel", "noopener")], row.title),
-        .None => html.elem("span", [], row.title),
+        .Some(url) => out.element("a", [("href", url.clone()), ("target", "_blank"), ("rel", "noopener")], row.title),
+        .None => out.element("span", [], row.title),
     }
-    html.raw("<p>")
-    html.text(row.source)
-    html.raw(", ")
+    out.raw_trusted("<p>")
+    out.text(row.source)
+    out.raw_trusted(", ")
     let format = if with_time { "%e %b %Y, %H:%M" } else { "%e %b %Y" }
-    html.elem("time", [("datetime", std.time.format_rfc3339(row.date))], std.time.format_civil(here(row.date), format).trim())
-    html.raw("</p>")
+    out.element("time", [("datetime", std.time.format_rfc3339(row.date))], std.time.format_civil(here(row.date), format).trim())
+    out.raw_trusted("</p>")
     if bookmarks {
         let (name, star) = if row.bookmarked { ("remove", "★") } else { ("add", "☆") }
-        html.elem("button", [("name", name), ("value", "${row.id}"), ("aria-label", "Bookmark: ${row.title}"), ("aria-pressed", "${row.bookmarked}")], star)
+        out.element("button", [("name", name), ("value", "${row.id}"), ("aria-label", "Bookmark: ${row.title}"), ("aria-pressed", "${row.bookmarked}")], star)
     }
-    html.raw("</li>\n")
+    out.raw_trusted("</li>\n")
 }
 
 /// What the list calls `feed`. YouTube calls every channel's playlist of its own videos "Videos", so
