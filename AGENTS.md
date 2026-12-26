@@ -56,4 +56,4 @@ Never run `blood map` without a pattern or a file: it prints up to half a millio
   - Put it into HTML only through `html"…${text}…"`, which escapes it. `raw_trusted` is for our own constants.
   - Check before you index or slice it. A trap ends the whole program, and `s[a..b]` traps in the middle of a character.
   - Keep work on it far from quadratic, above all while the state mutex is held: every page waits for that.
-- Do not touch `.blood/` (a local store), `src/build_info.blood` (the build writes it), or `rssferatu` and `rssferatu.*` in the root (someone's running copy and their data). A build without `-o` replaces that program.
+- Do not touch `src/build_info.blood` (the build writes it), or `rssferatu` and `rssferatu.*` in the root (someone's running copy and their data). A build without `-o` replaces that program.
