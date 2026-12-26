@@ -114,7 +114,8 @@ priv fn passphrase_page(length: u64, trouble: str, wish: Wish) -> html.Html {
     let hints = if trouble.is_empty() { "hint" } else { "trouble hint" }
     let invalid = html.attr_if("aria-invalid", "true", !trouble.is_empty())
     out.raw_trusted("<label for=\"passphrase\">Passphrase</label>\n<p id=\"hint\">Asked only once in this browser, and sent as soon as it is complete.</p>\n")
-    out.html(html"<input type=\"password\" id=\"passphrase\" name=\"passphrase\" data-length=\"$length\" autocomplete=\"current-password\" aria-describedby=\"$hints\"$invalid required autofocus>\n")
+    // Bitwarden's extension ignores autocomplete="off" and data-bwignore unless opted in, but never reports a one-time-code field as login data.
+    out.html(html"<input type=\"password\" id=\"passphrase\" name=\"passphrase\" data-length=\"$length\" autocomplete=\"one-time-code\" data-bwignore=\"true\" aria-describedby=\"$hints\"$invalid required autofocus>\n")
     out.raw_trusted("<button>Unlock</button>\n</form>\n<script>$PASSPHRASE_SCRIPT</script>\n</main>\n</body>\n</html>\n")
     out.finish()
 }

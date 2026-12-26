@@ -92,6 +92,14 @@ test "says in the passphrase field what was wrong with the last try" {
     assert again.contains(" aria-describedby=\"trouble hint\" aria-invalid=\"true\" required ")
 }
 
+test "asks for the passphrase without offering it as a login password" {
+    let asked = passphrase_page(6, "", Wish { page: Page { shelf: .Bookmarks } }).into_str()
+    assert asked.contains("type=\"password\"")
+    assert asked.contains("autocomplete=\"one-time-code\"")
+    assert asked.contains("data-bwignore=\"true\"")
+    assert !asked.contains("current-password")
+}
+
 test "says on the first page of the news what is wrong" {
     provide { std.sys.Clock.Fixed } {
         let broken = Feed { problem: .Some("HTTP 404 Not Found"), channel: .Some("Good Work"), ..quiet("Videos") }
