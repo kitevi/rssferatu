@@ -205,15 +205,10 @@ priv fn push_news_rows(mut out: html.Buffer, rows: Vec<Row>, bookmarks: bool) ne
 /// label says "to", because screen readers tend to pass over a dash.
 priv fn stretch_of(at: std.time.Timestamp) -> (str, str) needs { std.sys.Clock } {
     let local = here(at)
-    let hour = hour_of(local) / STRETCH_HOURS * STRETCH_HOURS
-    let start = "${std.time.format_civil(local, "%Y-%m-%d")}T${two(hour)}:00"
+    let hour = local.time.hour.to_u64() / STRETCH_HOURS * STRETCH_HOURS
+    let start = "${std.time.format_date(local.date)}T${two(hour)}:00"
     let label = "${std.time.format_civil(local, "%e %b %Y").trim()}, ${two(hour)}:00 to ${two(hour + STRETCH_HOURS)}:00"
     (start, label)
-}
-
-/// The local hour as a number. The formatter always gives two digits; zero is a safe fallback.
-priv fn hour_of(local: std.time.DateTime) -> u64 {
-    std.num.parse_u64(std.time.format_civil(local, "%H")) ?? 0
 }
 
 priv fn push_row(mut out: html.Buffer, row: Row, bookmarks: bool, with_time: bool) needs { std.sys.Clock } {

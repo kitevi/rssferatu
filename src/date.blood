@@ -24,7 +24,10 @@ priv fn parse_rfc822(text: str) -> Option<std.time.Timestamp> {
     let second = if clock.len() == 3 { parse_digits(clock[2])? } else { 0 }
     if hour > 23 || minute > 59 || second > 60 { return .None }
     let zone = if words.len() > at + 4 { zone_seconds(words[at + 4])? } else { 0i64 }
-    let date = try { std.time.parse_date("$year-${two(month)}-${two(day)}")? } catch { std.Malformed { .. } => return .None }
+    if day > 31 { return .None }
+    let m = std.time.Month.check(month.to_u8()) ?? return .None
+    let d = std.time.Day.check(day.to_u8()) ?? return .None
+    let date = try { std.time.date(year.to_i32(), m, d)? } catch { std.Malformed { .. } => return .None }
     let seconds = std.time.days_from_civil(date) * 86_400 + (hour * 3600 + minute * 60 + second).to_i64() - zone
     .Some(std.time.Timestamp { ns: seconds * 1_000_000_000 })
 }

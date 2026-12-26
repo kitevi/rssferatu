@@ -19,7 +19,7 @@ test "reads every date style seen in real feeds" {
 }
 
 test "a date it cannot read is no date" {
-    for text in ["", "yesterday", "Wed, 31 Feb 2026 12:00:00 GMT", "Wed, 23 Dec 2026", "Wed, 23 Dec 2026 25:00:00 GMT", "Wed, 23 Dec 2026 12:00:00 MARS", "2026-13-01T00:00:00Z"] {
+    for text in ["", "yesterday", "Wed, 31 Feb 2026 12:00:00 GMT", "Wed, 23 Dec 2026", "Wed, 23 Dec 2026 25:00:00 GMT", "Wed, 280 Dec 2026 12:00:00 GMT", "Wed, 23 Dec 2026 12:00:00 MARS", "2026-13-01T00:00:00Z"] {
         assert parse_feed_date(text) is .None
     }
 }

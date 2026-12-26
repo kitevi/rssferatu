@@ -66,7 +66,7 @@ priv fn obey(mut state: State, req: http.Request, known: Option<bool>) -> http.R
     let form = http.Form.parse(std.text.from_utf8_lossy(req.body_bytes()))
     let wish = read_wish(form)
     if known is .None {
-        let .Some(typed) = http.Form.get_cloned(form, "passphrase") else { return ask_passphrase(state, 403u16, "", wish) }
+        let .Some(typed) = http.Form.get_view(form, "passphrase") else { return ask_passphrase(state, 403u16, "", wish) }
         match try_passphrase(mut state.gate, typed, std.sys.Clock.now()) {
             .Right => {},
             .Wrong => {
@@ -104,7 +104,7 @@ priv fn read_wish(form: Vec<(str, str)>) -> Wish {
     }
 }
 
-priv fn form_value(form: Vec<(str, str)>, name: str) -> str { http.Form.get_cloned(form, name) ?? "" }
+priv fn form_value(form: Vec<(str, str)>, name: str) -> view str { http.Form.get_view(form, name) ?? "" }
 
 /// Relative, so that it also works behind a proxy that serves this program from a folder.
 priv fn page_address(page: Page) -> str {
