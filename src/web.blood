@@ -54,7 +54,7 @@ priv fn respond(mut state: State, req: http.Request) -> http.Response needs { st
     let listing = try { list(state.store, page)? } catch { err => return store_trouble(err) }
     let bookmarks = state.gate.passphrase is .Some(_)
     let reply = http.Response.html(200u16, list_page(page, listing, state.news, bookmarks))
-        .with_header("Content-Security-Policy", list_policy(bookmarks))
+        .with_header("Content-Security-Policy", if bookmarks { policy_allowing(RETURN_SCRIPT) } else { PAGE_POLICY })
     // Every visit counts, so only a browser that stays away is asked again.
     if known is .Some(https) { reply.with_header("Set-Cookie", remember(state.gate, https)) } else { reply }
 }
@@ -87,7 +87,7 @@ priv fn obey(mut state: State, req: http.Request, known: Option<bool>) -> http.R
 
 priv fn ask_passphrase(state: State, status: u16, trouble: str, wish: Wish) -> http.Response {
     http.Response.html(status, passphrase_page((state.gate.passphrase.clone() ?? "").char_count(), trouble, wish))
-        .with_header("Content-Security-Policy", passphrase_policy())
+        .with_header("Content-Security-Policy", policy_allowing(PASSPHRASE_SCRIPT))
 }
 
 priv fn store_trouble(err: bsqlite.Error) -> http.Response {
@@ -115,11 +115,10 @@ priv fn page_address(page: Page) -> str {
 priv fn write_place(place: Place) -> str { "${place.at}.${place.id}" }
 
 priv fn read_place(text: str) -> Option<Place> {
-    let halves = text.split(".")
-    if halves.len() != 2 { return .None }
-    .Some(Place { at: read_number(halves[0])?, id: read_number(halves[1])? })
+    let halves = std.text.split_once(text, ".") ?? return .None
+    .Some(Place { at: read_number(halves.before)?, id: read_number(halves.after)? })
 }
 
 priv fn read_number(text: str) -> Option<i64> {
-    try { .Some(std.num.parse_i64(text)?) } catch { std.Malformed { .. } | std.Overflow { .. } => .None }
+    .Some(std.num.parse_i64(text) ?? return .None)
 }

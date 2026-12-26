@@ -16,11 +16,10 @@ priv fn parse_version(text: str) -> Option<Version> {
     })
 }
 
+/// A number in plain digits. std would also take a leading "+".
 priv fn parse_digits(text: str) -> Option<u64> {
-    for byte in std.bytes.of_str(text) {
-        if byte < '0' || byte > '9' { return .None }
-    }
-    try { .Some(std.num.parse_u64(text)?) } catch { std.Malformed { .. } | std.Overflow { .. } => .None }
+    if text.starts_with("+") { return .None }
+    .Some(std.num.parse_u64(text) ?? return .None)
 }
 
 /// Whether `candidate` may replace `current`. A version that does not parse is never newer and is

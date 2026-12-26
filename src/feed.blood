@@ -56,9 +56,10 @@ priv struct Draft {
 /// Elements go by their path inside the entry, such as `title` or `author/name`. Extensions reuse the
 /// core names, as in `atom:link` and `media:title`, so theirs keep their prefix.
 priv fn parse_feed(raw: [u8]) -> Document fails { FeedError } {
-    let bytes = feed_text(raw)
     let scanner = xml.Scanner.with_options(xml.Options { max_token_bytes: MAX_FEED_TOKEN_BYTES })
-    scanner.push(bytes)
+    // Some feeds declare ISO-8859-1 and then send UTF-8, so the bytes decide: only when they are not
+    // UTF-8 are they read as Windows-1252, the superset browsers use for it.
+    scanner.push(std.text.from_utf8_slice(raw) ?? std.text.from_windows_1252(raw))
     scanner.finish()
     let rooted = false
     let atom = false
@@ -128,15 +129,6 @@ priv fn parse_feed(raw: [u8]) -> Document fails { FeedError } {
     // Outside its entries, `draft` describes the feed.
     let entries = [finish_entry(entry, draft) for entry in drafts]
     Document { entries: tell_apart(entries), author: draft.author.clone() }
-}
-
-/// Feed bytes as UTF-8. Some feeds declare ISO-8859-1 and then send UTF-8, so the bytes decide: only
-/// when they are not UTF-8 are they read as Windows-1252, the superset browsers use for it.
-priv fn feed_text(raw: [u8]) -> std.bytes.Bytes {
-    let valid = try { std.bytes.validate_utf8(raw)?; true } catch { std.Malformed { .. } => false }
-    let out = std.bytes.Bytes.with_capacity(raw.len())
-    if valid { out.push_bytes(raw) } else { out.push_str(std.text.from_windows_1252(raw)) }
-    out
 }
 
 /// The name of an element, without its prefix when that is the root element's.
@@ -255,15 +247,10 @@ priv fn tell_apart(entries: Vec<Entry>) -> Vec<Entry> {
 /// The first words of a post's HTML, for posts without a title. Dropping the tags this way is only
 /// for looks; the page escapes the result like any other text.
 priv fn excerpt(html: str) -> str {
-    let words = ""
-    let inside = false
-    for part in html.split("<") {
-        if !inside {
-            // Before the first "<" there is no tag.
-            words.push(part)
-            inside = true
-            continue
-        }
+    let parts = html.split("<")
+    // Before the first "<" there is no tag.
+    let words = parts[0].clone()
+    for part in parts[1..parts.len()] {
         let end = part.find(">") ?? part.len()
         if ends_word(part[0..end]) { words.push(" ") }
         if end < part.len() { words.push(part[end + 1..part.len()]) }
@@ -280,9 +267,8 @@ priv fn excerpt(html: str) -> str {
 /// and ">".
 priv fn ends_word(tag: str) -> bool {
     let words = tag.trim_matches("/").split_whitespace()
-    if words.is_empty() { return true }
-    for inline in ["a", "b", "code", "em", "i", "span", "strong"] { if words[0] == inline { return false } }
-    true
+    let inline: Vec<str> = ["a", "b", "code", "em", "i", "span", "strong"]
+    words.is_empty() || !inline.contains(words[0])
 }
 
 priv fn one_line(text: str) -> str { std.text.join(text.split_whitespace(), " ") }

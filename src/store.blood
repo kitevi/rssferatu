@@ -91,7 +91,8 @@ priv fn update(mut db: bsqlite.Database, feed: Feed, now: i64) needs { std.sys.F
     let before = stored_of(mut db, feed.source.url)?
     let after = before.clone()
     if feed.fresh is .Some(entries) {
-        let first_read = before.is_empty() && !feed_read(mut db, feed.source.url)?
+        // A feed can have been read before and have brought nothing.
+        let first_read = before.is_empty() && db.query_params("SELECT 1 FROM feeds WHERE url = ?1", [sql_text(feed.source.url)])?.is_empty()
         merge(mut after, feed, entries, now, first_read)
         let _ = db.exec_params("INSERT OR IGNORE INTO feeds (url) VALUES (?1)", [sql_text(feed.source.url)])?
     }
@@ -107,16 +108,10 @@ priv fn update(mut db: bsqlite.Database, feed: Feed, now: i64) needs { std.sys.F
         let Stored { id, source, shown, gone, entry } = after[i].clone()
         let _ = db.exec_params(WRITE_ENTRY, [
             sql_int(id), sql_text(feed.source.url), sql_text(entry.guid), sql_text(source), sql_text(entry.title), sql_option(entry.link),
-            if entry.published is .Some(date) { .Int(unix_seconds(date)) } else { .Null }, .Int(if shown { 1 } else { 0 }), sql_int(gone),
+            if entry.published is .Some(date) { .Int(unix_seconds(date)) } else { .Null }, .bool(shown), sql_int(gone),
             sql_text(entry.author), sql_text(std.text.join(entry.tags, "\n")), sql_text(entry.comments), sql_text(entry.content),
         ])?
     }
-}
-
-/// Whether `url` has been read before, even if that read brought nothing.
-priv fn feed_read(mut db: bsqlite.Database, url: str) -> bool needs { std.sys.Fs } fails { bsqlite.Error } {
-    let rows = db.query_params("SELECT 1 FROM feeds WHERE url = ?1", [sql_text(url)])?.rows
-    !rows.is_empty()
 }
 
 /// Brings what is `stored` of `feed` in line with `entries`, which is all it has now. On the first
@@ -124,33 +119,29 @@ priv fn feed_read(mut db: bsqlite.Database, url: str) -> bool needs { std.sys.Fs
 priv fn merge(mut stored: Vec<Stored>, feed: Feed, entries: Vec<Entry>, now: i64, first_read: bool) {
     let first_seen: Option<std.time.Timestamp> = if first_read { .None } else { .Some(std.time.Timestamp { ns: now * 1_000_000_000 }) }
     // Ordered indexes: unseeded Maps with feed-chosen keys can be driven into hash-flooding chains.
-    let places = std.BTreeMap.new<str, u64>()
     let current = std.BTreeSet.new<str>()
     for entry in entries { current.insert(entry.guid.clone()) }
-    // Only items whose stored guid the feed no longer uses can be a rename, and each is matched at most
-    // once per merge. Buckets hold them in index order, so a lookup takes the first unclaimed match.
-    let queues = std.BTreeMap.new<str, u64>()
-    let buckets: Vec<std.BTreeSet<u64>> = []
-    let consumed: Vec<bool> = []
-    for i in 0..stored.len() {
-        let guid = stored[i].entry.guid.clone()
-        places.insert(guid.clone(), i)
-        let gone_from_feed = current.contains(guid)
-        consumed.push(gone_from_feed)
-        if gone_from_feed { continue }
-        queue_add(mut queues, mut buckets, undated_key(stored[i].entry.title, stored[i].entry.link), i)
-        if stored[i].entry.published is .Some(at) {
-            queue_add(mut queues, mut buckets, dated_key(stored[i].entry.title, at), i)
+    let places = std.BTreeMap.new<str, u64>()
+    // Only items whose stored guid the feed no longer uses can be a rename. Each waits under everything
+    // it can be known by, the first of them at the end.
+    let waiting = std.BTreeMap.new<Likeness, Vec<u64>>()
+    for n in 1..=stored.len() {
+        let i = stored.len() - n
+        let entry = stored[i].entry
+        places.insert(entry.guid.clone(), i)
+        if current.contains(entry.guid) { continue }
+        for key in [likeness(entry), Likeness { title: entry.title.clone(), link: entry.link.clone() }] {
+            let items = waiting.remove(key) ?? []
+            items.push(i)
+            waiting.insert(key.clone(), items)
         }
     }
     // Backwards, because of two entries with the same date, a page shows the one stored last first.
     for i in 0..entries.len() {
         let entry = entries[entries.len() - 1 - i].clone()
         if entry.link is .None { entry.link = feed.source.site.clone() }
-        let key = rename_key(entry)
-        let place = places.get_cloned(entry.guid) ?? renamed(mut queues, mut buckets, key, consumed) ?? stored.len()
+        let place = places.get_cloned(entry.guid) ?? renamed(mut waiting, likeness(entry), stored, current) ?? stored.len()
         if place == stored.len() { stored.push(Stored { entry: Entry { published: first_seen, ..entry.clone() } }) }
-        if place < consumed.len() { consumed[place] = true }
         places.insert(entry.guid.clone(), place)
         if entry.published is .None { entry.published = stored[place].entry.published }
         stored[place].entry = move entry
@@ -159,37 +150,25 @@ priv fn merge(mut stored: Vec<Stored>, feed: Feed, entries: Vec<Entry>, now: i64
     for item in mut stored { if item.gone is .None && !current.contains(item.entry.guid) { item.gone = .Some(now) } }
 }
 
-/// Where the same entry is stored under a guid that its feed no longer uses: the first unclaimed item
-/// in its key's bucket. Its title and date (or link) match by the bucket's key.
-priv fn renamed(mut queues: std.BTreeMap<str, u64>, mut buckets: Vec<std.BTreeSet<u64>>, key: str, consumed: Vec<bool>) -> Option<u64> {
-    let b = queues.get_cloned(key) ?? return .None
-    let found: Option<u64> = .None
-    while found is .None && !buckets[b].is_empty() {
-        let candidate = buckets[b].pop_first() ?? continue
-        if !consumed[candidate] { found = .Some(candidate) }
+/// What an entry is known by when its guid has changed: its title, with its date or else its link.
+@derive(Eq, Ord)
+priv struct Likeness { title: str, date: Option<std.time.Timestamp> = .None, link: Option<str> = .None }
+
+priv fn likeness(entry: Entry) -> Likeness {
+    let title = entry.title.clone()
+    if entry.published is .Some(_) { Likeness { title, date: entry.published } } else { Likeness { title, link: entry.link.clone() } }
+}
+
+/// Where the same entry is stored under a guid that its feed no longer uses: the first item `waiting`
+/// under `key` that no other entry has taken over, which would have given it a `current` guid.
+priv fn renamed(mut waiting: std.BTreeMap<Likeness, Vec<u64>>, key: Likeness, stored: Vec<Stored>, current: std.BTreeSet<str>) -> Option<u64> {
+    let items = waiting.remove(key)?
+    let found = loop {
+        let i = items.pop() ?? break .None
+        if !current.contains(stored[i].entry.guid) { break .Some(i) }
     }
+    waiting.insert(key.clone(), items)
     found
-}
-
-priv fn rename_key(entry: Entry) -> str {
-    if entry.published is .Some(at) { dated_key(entry.title, at) } else { undated_key(entry.title, entry.link) }
-}
-
-priv fn undated_key(title: str, link: Option<str>) -> str {
-    let tail = match link { .Some(url) => "1:${url.len()}:${url}", .None => "0" }
-    "u${title.len()}:${title}${tail}"
-}
-
-priv fn dated_key(title: str, date: std.time.Timestamp) -> str { "d${title.len()}:${title}${date.ns}" }
-
-priv fn queue_add(mut queues: std.BTreeMap<str, u64>, mut buckets: Vec<std.BTreeSet<u64>>, key: str, index: u64) {
-    let b = if queues.get_cloned(key) is .Some(found) { found } else {
-        let next = buckets.len()
-        buckets.push(std.BTreeSet.new<u64>())
-        queues.insert(key.clone(), next)
-        next
-    }
-    let _ = buckets[b].insert(index)
 }
 
 /// Everything stored of the feed at `url`.
@@ -198,7 +177,7 @@ priv fn stored_of(mut db: bsqlite.Database, url: str) -> Vec<Stored> needs { std
     [Stored {
         id: row.vals[0].as_i64(),
         source: text_in(row, 2),
-        shown: row.vals[6].as_i64() == .Some(1),
+        shown: row.vals[6].as_bool() ?? false,
         gone: row.vals[7].as_i64(),
         entry: Entry {
             guid: text_in(row, 1),
@@ -235,26 +214,25 @@ priv fn set_bookmark(path: str, id: i64, bookmarked: bool, now: i64) needs { std
 priv fn list(path: str, page: Page) -> Listing needs { std.sys.Fs } fails { bsqlite.Error } {
     let db = bsqlite.Database.open(path)?
     defer bsqlite.Database.close(move db)
-    let (time, on_shelf) = match page.shelf { .News => ("date", "shown = 1"), .Bookmarks => ("date", "bookmarked IS NOT NULL") }
-    let (top, before, order) = if page.shelf == .Bookmarks {
-        (page.from ?? Place { at: std.i64.MIN, id: 0 }, ">", "ASC")
-    } else {
-        (page.from ?? Place { at: std.i64.MAX, id: 0 }, "<", "DESC")
+    let (on_shelf, start, before, order) = match page.shelf {
+        .News => ("shown = 1", std.i64.MAX, "<", "DESC"),
+        .Bookmarks => ("bookmarked IS NOT NULL", std.i64.MIN, ">", "ASC"),
     }
-    let found = db.query_params("SELECT id, title, link, source, date, bookmarked IS NOT NULL AND removed IS NULL, $time FROM entries
-        WHERE $on_shelf AND ($time $before ?1 OR $time = ?1 AND id $before ?2) ORDER BY $time $order, id $order LIMIT ${PAGE_ROWS + 1}", [.Int(top.at), .Int(top.id)])?.rows
-    let listing = Listing {}
-    if found.len() > PAGE_ROWS {
-        found.truncate(PAGE_ROWS)
-        let last = found[PAGE_ROWS - 1].clone()
-        listing.next = .Some(Place { at: last.vals[6].as_i64() ?? 0, id: last.vals[0].as_i64() ?? 0 })
-    }
-    for row in found {
-        let date = time_in(row, 4) ?? continue
-        let bookmarked = row.vals[5].as_i64() == .Some(1)
-        listing.rows.push(Row { id: row.vals[0].as_i64() ?? 0, title: text_in(row, 1), link: row.vals[2].as_str(), source: text_in(row, 3), date, bookmarked })
-    }
-    listing
+    let Place { at, id } = page.from ?? Place { at: start, id: 0 }
+    let found = db.query_params("SELECT id, title, link, source, date, bookmarked IS NOT NULL AND removed IS NULL FROM entries
+        WHERE $on_shelf AND (date $before ?1 OR date = ?1 AND id $before ?2) ORDER BY date $order, id $order LIMIT ${PAGE_ROWS + 1}", [.Int(at), .Int(id)])?.rows
+    let rows = [Row {
+        id: row.vals[0].as_i64() ?? 0,
+        title: text_in(row, 1),
+        link: row.vals[2].as_str(),
+        source: text_in(row, 3),
+        date: time_in(row, 4) ?? std.time.Timestamp { ns: 0 },
+        bookmarked: row.vals[5].as_bool() ?? false,
+    } for row in found]
+    if rows.len() <= PAGE_ROWS { return Listing { rows } }
+    rows.truncate(PAGE_ROWS)
+    let last = rows[PAGE_ROWS - 1]
+    Listing { next: .Some(Place { at: unix_seconds(last.date), id: last.id }), rows }
 }
 
 priv fn sql_text(text: str) -> bsqlite.OwnedVal { bsqlite.OwnedVal.text(text) }

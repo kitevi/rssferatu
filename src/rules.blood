@@ -43,28 +43,24 @@ priv fn list_rule(pattern: str) -> Rule fails { RuleError } {
 }
 
 priv fn read_lines(text: str, now: i64) -> Vec<Rule> fails { RuleError } {
-    let rules: Vec<Rule> = []
-    for line in text.lines() {
-        if !line.trim().is_empty() { rules.push(read_rule(line, now)?) }
-    }
-    rules
+    [read_rule(line, now)? for line in text.lines() if !line.trim().is_empty()]
 }
 
 /// `Field=pattern`, where spaces around both do not count.
 priv fn read_rule(line: str, now: i64) -> Rule fails { RuleError } {
-    let halves = [half.trim() for half in line.splitn("=", 2)]
-    if halves.len() < 2 { fail RuleError { reason: "the rule \"${line.trim()}\" has no \"=\"" } }
-    let part: Part = match halves[0] {
+    let halves = std.text.split_once(line, "=") ?? fail RuleError { reason: "the rule \"${line.trim()}\" has no \"=\"" }
+    let value = halves.after.trim()
+    let part: Part = match halves.before.trim() {
         "EntryTitle" => .Title,
         "EntryURL" => .Address,
         "EntryCommentsURL" => .Comments,
         "EntryContent" => .Content,
         "EntryAuthor" => .Author,
         "EntryTag" => .Tag,
-        "EntryDate" => return date_rule(halves[1], now) ?? fail RuleError { reason: "the rule \"${line.trim()}\" has no valid date or age" },
+        "EntryDate" => return date_rule(value, now) ?? fail RuleError { reason: "the rule \"${line.trim()}\" has no valid date or age" },
         _ => fail RuleError { reason: "the rule \"${line.trim()}\" is for an unknown field" },
     }
-    .Text { parts: [part], pattern: compile(halves[1])? }
+    .Text { parts: [part], pattern: compile(value)? }
 }
 
 priv fn compile(pattern: str) -> regex.Matcher fails { RuleError } {
@@ -77,20 +73,18 @@ priv fn compile(pattern: str) -> regex.Matcher fails { RuleError } {
 priv fn date_rule(text: str, now: i64) -> Option<Rule> {
     let (always, never) = (std.i64.MIN, std.i64.MAX)
     if text == "future" { return .Some(.Date { after: now, before: never }) }
-    let halves = text.splitn(":", 2)
-    if halves.len() < 2 { return .None }
-    let value = halves[1].clone()
-    match halves[0] {
-        "before" => .Some(.Date { after: always, before: midnight(value)? }),
-        "after" => .Some(.Date { after: midnight(value)?, before: never }),
+    let halves = std.text.split_once(text, ":") ?? return .None
+    let value = halves.after
+    .Some(match halves.before {
+        "before" => .Date { after: always, before: midnight(value)? },
+        "after" => .Date { after: midnight(value)?, before: never },
         "between" => {
-            let days = value.split(",")
-            if days.len() != 2 { return .None }
-            .Some(.Date { after: midnight(days[0])?, before: midnight(days[1])? })
+            let days = std.text.split_once(value, ",") ?? return .None
+            .Date { after: midnight(days.before)?, before: midnight(days.after)? }
         },
-        "max-age" => .Some(.Date { after: always, before: now - age_seconds(value)? }),
-        _ => .None,
-    }
+        "max-age" => .Date { after: always, before: now - age_seconds(value)? },
+        _ => return .None,
+    })
 }
 
 priv fn midnight(day: str) -> Option<i64> { .Some(unix_seconds(parse_feed_date("${day}T00:00:00Z")?)) }
@@ -102,10 +96,9 @@ priv fn age_seconds(text: str) -> Option<i64> {
     let seconds: u64 = 0
     let rest = text.clone()
     for (unit, worth) in [("d", 86_400u64), ("h", 3_600), ("m", 60), ("s", 1)] {
-        let halves = rest.splitn(unit, 2)
-        if halves.len() < 2 { continue }
-        seconds += parse_digits(halves[0])? * worth
-        rest = halves[1].clone()
+        let halves = std.text.split_once(rest, unit) ?? continue
+        seconds += parse_digits(halves.before)? * worth
+        rest = halves.after
     }
     if rest.is_empty() { .Some(seconds.to_i64()) } else { .None }
 }

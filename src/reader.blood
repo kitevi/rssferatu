@@ -92,16 +92,14 @@ priv fn read_round(plan: ReadingPlan, state: std.sync.Shared<std.sync.Mutex<Stat
 priv fn ask_due(mut feeds: Vec<Feed>, now: std.time.Timestamp, every: std.time.Duration)
     needs { http.Client, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } {
     let before = feeds.clone()
-    let asked: u64 = 0
-    for feed in before { if is_due(feed, now, every) { asked += 1 } }
+    let asked = before.count { feed => is_due(feed, now, every) }
     if asked == 0 { return }
     feeds = std.tasks.for_n_bounded(before.len(), FETCHES_AT_ONCE) { i =>
         if is_due(before[i], now, every) { ask(before[i], now) } else { before[i].clone() }
     }
     // A cancelled round has cut its fetches short, which says nothing about the feeds.
     if std.tasks.scope_cancelled() { return }
-    let failing: u64 = 0
-    for feed in feeds { if feed.problem is .Some(_) { failing += 1 } }
+    let failing = feeds.count { feed => feed.problem is .Some(_) }
     log_line("feeds: asked $asked of ${feeds.len()}; $failing not loading")
 }
 
@@ -109,10 +107,8 @@ priv fn load_sources(path: Option<str>) -> Vec<Source> needs { std.sys.Fs } fail
     let missing = "$OPML_FILE is not beside the rssferatu program"
     let .Some(file) = path else { fail OpmlError { reason: missing } }
     let bytes = try { std.sys.Fs.read_regular_bounded(file, MAX_OPML_BYTES)? } catch {
-        std.sys.IoError { kind, .. } => {
-            if kind is .NotFound { fail OpmlError { reason: missing } }
-            fail OpmlError { reason: "Cannot read $OPML_FILE: ${kind.message()}" }
-        },
+        std.sys.IoError { kind: .NotFound, .. } => fail OpmlError { reason: missing },
+        std.sys.IoError { kind, .. } => fail OpmlError { reason: "Cannot read $OPML_FILE: ${kind.message()}" },
     }
     try { parse_opml(bytes)? } catch {
         OpmlError { reason } => fail OpmlError { reason: "Cannot use $OPML_FILE: $reason" },
@@ -124,21 +120,14 @@ priv fn load_sources(path: Option<str>) -> Vec<Source> needs { std.sys.Fs } fail
 priv fn follow(sources: Vec<Source>, known: Vec<Feed>) -> Vec<Feed> {
     let feeds: Vec<Feed> = []
     for source in sources {
-        let feed = Feed { source: source.clone() }
-        for old in known {
-            let same = old.source.url == source.url && old.source.rewritten == source.rewritten && old.source.rules == source.rules
-            if same { feed = Feed { source: source.clone(), ..old.clone() } }
-        }
-        feeds.push(move feed)
+        let same = known.find { old => old.source.url == source.url && old.source.rewritten == source.rewritten && old.source.rules == source.rules }
+        feeds.push(Feed { source: source.clone(), ..same ?? Feed { source: source.clone() } })
     }
     feeds
 }
 
 priv fn is_due(feed: Feed, now: std.time.Timestamp, every: std.time.Duration) -> bool {
-    match feed.answered {
-        .Some(last) => std.time.between(last, now).ns >= every.ns,
-        .None => true,
-    }
+    feed.answered.map_or(true) { move last => std.time.between(last, now).ns >= every.ns }
 }
 
 /// `feed` after asking its server for news. With a broken rule there is no point in asking.

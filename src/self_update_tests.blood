@@ -214,7 +214,7 @@ priv fn plan_for(path: str) -> UpdatePlan {
         token: .None,
         interval: std.time.millis(1),
         timeout: std.time.seconds(10),
-        config: Config.defaults(),
+        config: Config {},
         self_update_override: .None,
         initial_self_update: true,
     }
@@ -288,15 +288,15 @@ test "plans updates for release builds only, unless they are turned off" {
     provide { std.sys.Env.Test, std.sys.SystemProcess, std.sys.Clock.Fixed, std.sys.Stdio.Capture } {
         std.sys.Env.Test.set("GITHUB_TOKEN", "secret")
         let on = cli.parse<Options>([])?
-        let config = Config.defaults()
+        let config = Config {}
         let .Some(plan) = update_plan("2026.709.1", on, move config) else { assert false; return }
         assert plan.path == std.sys.Process.self_path()?
         assert plan.token == .Some("secret")
         assert plan.initial_self_update
         assert plan.self_update_override is .None
-        let dev_config = Config.defaults()
+        let dev_config = Config {}
         assert update_plan("dev", on, move dev_config) is .None
-        let off_config = Config.defaults()
+        let off_config = Config {}
         assert update_plan("2026.709.1", cli.parse<Options>(["--self-update=false"])?, move off_config) is .None
     }
 }

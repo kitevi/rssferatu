@@ -78,13 +78,7 @@ priv fn from_own_page(req: http.Request) -> bool {
 }
 
 priv fn loopback_host(host: str) -> bool {
-    if host == "" { return true }
-    if host.starts_with("[") {
-        let close = host.find("]") ?? 0
-        if close == 0 || host[0..close + 1] != "[::1]" { return false }
-        let rest = host[close + 1..host.len()]
-        return rest.is_empty() || rest.starts_with(":")
-    }
-    let name = std.text.ascii_lower_str(host.split(":")[0])
-    name == "localhost" || name == "127.0.0.1"
+    if host.is_empty() { return true }
+    let url = http.parse_url("http://$host") ?? return false
+    url.host is "localhost" | "127.0.0.1" | "[::1]"
 }

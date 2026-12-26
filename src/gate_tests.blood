@@ -39,7 +39,7 @@ test "loopback hosts admit only loopback names and addresses" {
     for good in ["", "localhost", "LOCALHOST:8080", "127.0.0.1", "127.0.0.1:8080", "[::1]", "[::1]:8080"] {
         assert loopback_host(good)
     }
-    for bad in ["attacker.test", "attacker.test:8080", "localhost.evil.test", "127.0.0.1.evil.test", "[::1].evil.test", "[::1"] {
+    for bad in ["attacker.test", "attacker.test:8080", "localhost.evil.test", "127.0.0.1.evil.test", "[::1].evil.test", "[::1", "evil@localhost", "localhost."] {
         assert !loopback_host(bad)
     }
 }

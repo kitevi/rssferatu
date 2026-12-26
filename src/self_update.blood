@@ -169,10 +169,7 @@ priv fn update_plan(current: str, options: Options, move config: Config) -> Opti
         log_line("self-update: off in a dev build")
         return .None
     }
-    let override: Option<bool> = match options.self_update {
-        .Some(toggle) => .Some(toggle.on),
-        .None => .None,
-    }
+    let override = options.self_update.map { move toggle => toggle.on }
     if override is .Some(false) {
         log_line("self-update: off by --self-update=false")
         return .None
