@@ -25,7 +25,7 @@ priv struct OpmlError { reason: str }
 /// shorter list. Counting open tags refuses it instead.
 priv fn parse_opml(bytes: [u8]) -> Vec<Source> fails { OpmlError } {
     let sources: Vec<Source> = []
-    let seen = Set.new<str>()
+    let seen = std.BTreeSet.new<str>()
     let rooted = false
     let open: u64 = 0
     let scanner = xml.Scanner.new()

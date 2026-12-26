@@ -486,3 +486,20 @@ test "merges a large feed of same-titled entries without quadratic work" {
     let seen = Set.new<str>()
     for item in stored { assert seen.insert(item.entry.guid.clone()) }
 }
+
+test "merges items with colliding map hash guids without quadratic work" {
+    provide { std.sys.Host } {
+        let keys = std.text.from_utf8_lossy(std.sys.Fs.read("testdata/hash_flood_guids.txt")?.view_of()).lines()
+        let entries = [Entry { guid: key.clone(), title: "Same", link: .None, published: .None, content: "" } for key in keys]
+        let feed = Feed { source: Source { title: "blog", url: "https://blog/feed", site: .None } }
+        let stored: Vec<Stored> = []
+        let t0 = std.sys.Clock.now()
+        merge(mut stored, feed, entries, 1_000_000, true)
+        merge(mut stored, feed, entries, 1_000_000 + 3600, false)
+        let ms = (std.sys.Clock.now() - t0) / 1_000_000
+        assert stored.len() == keys.len()
+        let unique = Set.new<str>()
+        for item in stored { assert unique.insert(item.entry.guid.clone()) }
+        assert ms < 2_000u64
+    }
+}

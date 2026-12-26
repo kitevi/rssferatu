@@ -49,3 +49,11 @@ feed formats; they are included because parsers must tolerate missing tags.
 | `htmlUrl` equals `xmlUrl` | Basic Logic, Videos | Miniflux writes the feed URL as `htmlUrl` for playlists |
 
 All feeds sit inside the single group outline `text="_"`.
+
+## Hash-flooding guids
+
+`hash_flood_guids.txt` holds 30,000 distinct 10-character strings precomputed
+so that Blood's fixed, unseeded `str` hash sends all of them to the same hash
+table bucket group. Feeds supplying guids like these turn `std.Map`/`std.Set`
+operations into linear probe-chain walks; the merge and feed-parser tests read
+it to check that feed-chosen keys are indexed by ordered trees instead.

@@ -240,12 +240,13 @@ priv fn finish_entry(draft: Draft, feed: Draft) -> Entry {
 /// Some feeds give several entries the same guid, or none at all, so that their titles have to tell
 /// them apart. Those with the same title as well are one entry.
 priv fn tell_apart(entries: Vec<Entry>) -> Vec<Entry> {
-    let uses = Map.new<str, u64>()
-    for entry in entries { uses.insert(entry.guid.clone(), (uses.lookup(entry.guid) ?? 0) + 1) }
-    let seen = Set.new<str>()
+    // Ordered indexes rather than unseeded Maps/Sets, which hash flooding can drive quadratic.
+    let uses = std.BTreeMap.new<str, u64>()
+    for entry in entries { uses.insert(entry.guid.clone(), (uses.get_cloned(entry.guid) ?? 0) + 1) }
+    let seen = std.BTreeSet.new<str>()
     let apart: Vec<Entry> = []
     for entry in entries {
-        let guid = if (uses.lookup(entry.guid) ?? 0) > 1 { "${entry.guid} ${entry.title}" } else { entry.guid.clone() }
+        let guid = if (uses.get_cloned(entry.guid) ?? 0) > 1 { "${entry.guid} ${entry.title}" } else { entry.guid.clone() }
         if seen.insert(guid.clone()) { apart.push(Entry { guid, ..entry.clone() }) }
     }
     apart

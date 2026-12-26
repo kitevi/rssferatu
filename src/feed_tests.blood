@@ -114,3 +114,18 @@ test "an empty feed is fine; anything else is refused" {
     assert why_not("<rss><channel><item><title>Cut") == "it ends too early"
     assert why_not("<rss><channel><item><title>Cut</tit") == "it ends in the middle of a tag"
 }
+
+test "parses items with colliding map hash guids without quadratic work" {
+    provide { std.sys.Host } {
+        let keys = std.text.from_utf8_lossy(std.sys.Fs.read("testdata/hash_flood_guids.txt")?.view_of()).lines()
+        let b = std.bytes.Bytes.with_capacity(1_500_000)
+        b.push_str("<rss><channel><title>blog</title>")
+        for key in keys { b.push_str("<item><guid>${key}</guid><title>Same</title></item>") }
+        b.push_str("</channel></rss>")
+        let t0 = std.sys.Clock.now()
+        let doc = parse_feed(b.view_of())?
+        let ms = (std.sys.Clock.now() - t0) / 1_000_000
+        assert doc.entries.len() == keys.len()
+        assert ms < 2_000u64
+    }
+}

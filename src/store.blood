@@ -123,12 +123,13 @@ priv fn feed_read(mut db: bsqlite.Database, url: str) -> bool needs { std.sys.Fs
 /// read, undated entries stay hidden; after it, they are dated by `now`.
 priv fn merge(mut stored: Vec<Stored>, feed: Feed, entries: Vec<Entry>, now: i64, first_read: bool) {
     let first_seen: Option<std.time.Timestamp> = if first_read { .None } else { .Some(std.time.Timestamp { ns: now * 1_000_000_000 }) }
-    let places = Map.new<str, u64>()
-    let current = Set.new<str>()
+    // Ordered indexes: unseeded Maps with feed-chosen keys can be driven into hash-flooding chains.
+    let places = std.BTreeMap.new<str, u64>()
+    let current = std.BTreeSet.new<str>()
     for entry in entries { current.insert(entry.guid.clone()) }
     // Only items whose stored guid the feed no longer uses can be a rename, and each is matched at most
     // once per merge. Buckets hold them in index order, so a lookup takes the first unclaimed match.
-    let queues = Map.new<str, u64>()
+    let queues = std.BTreeMap.new<str, u64>()
     let buckets: Vec<std.BTreeSet<u64>> = []
     let consumed: Vec<bool> = []
     for i in 0..stored.len() {
@@ -147,7 +148,7 @@ priv fn merge(mut stored: Vec<Stored>, feed: Feed, entries: Vec<Entry>, now: i64
         let entry = entries[entries.len() - 1 - i].clone()
         if entry.link is .None { entry.link = feed.source.site.clone() }
         let key = rename_key(entry)
-        let place = places.lookup(entry.guid) ?? renamed(mut queues, mut buckets, key, consumed) ?? stored.len()
+        let place = places.get_cloned(entry.guid) ?? renamed(mut queues, mut buckets, key, consumed) ?? stored.len()
         if place == stored.len() { stored.push(Stored { entry: Entry { published: first_seen, ..entry.clone() } }) }
         if place < consumed.len() { consumed[place] = true }
         places.insert(entry.guid.clone(), place)
@@ -160,8 +161,8 @@ priv fn merge(mut stored: Vec<Stored>, feed: Feed, entries: Vec<Entry>, now: i64
 
 /// Where the same entry is stored under a guid that its feed no longer uses: the first unclaimed item
 /// in its key's bucket. Its title and date (or link) match by the bucket's key.
-priv fn renamed(mut queues: Map<str, u64>, mut buckets: Vec<std.BTreeSet<u64>>, key: str, consumed: Vec<bool>) -> Option<u64> {
-    let b = queues.lookup(key) ?? return .None
+priv fn renamed(mut queues: std.BTreeMap<str, u64>, mut buckets: Vec<std.BTreeSet<u64>>, key: str, consumed: Vec<bool>) -> Option<u64> {
+    let b = queues.get_cloned(key) ?? return .None
     let found: Option<u64> = .None
     while found is .None && !buckets[b].is_empty() {
         let candidate = buckets[b].pop_first() ?? continue
@@ -181,8 +182,8 @@ priv fn undated_key(title: str, link: Option<str>) -> str {
 
 priv fn dated_key(title: str, date: std.time.Timestamp) -> str { "d${title.len()}:${title}${date.ns}" }
 
-priv fn queue_add(mut queues: Map<str, u64>, mut buckets: Vec<std.BTreeSet<u64>>, key: str, index: u64) {
-    let b = if queues.lookup(key) is .Some(found) { found } else {
+priv fn queue_add(mut queues: std.BTreeMap<str, u64>, mut buckets: Vec<std.BTreeSet<u64>>, key: str, index: u64) {
+    let b = if queues.get_cloned(key) is .Some(found) { found } else {
         let next = buckets.len()
         buckets.push(std.BTreeSet.new<u64>())
         queues.insert(key.clone(), next)
@@ -214,7 +215,7 @@ priv fn stored_of(mut db: bsqlite.Database, url: str) -> Vec<Stored> needs { std
 
 /// Entries of a feed that is no longer in the list leave the page at once, and the database later.
 priv fn hide_unlisted(mut db: bsqlite.Database, feeds: Vec<Feed>, now: i64) needs { std.sys.Fs } fails { bsqlite.Error } {
-    let listed = Set.new<str>()
+    let listed = std.BTreeSet.new<str>()
     for feed in feeds { listed.insert(feed.source.url.clone()) }
     for row in db.query("SELECT DISTINCT feed FROM entries WHERE shown = 1 OR gone IS NULL")?.rows {
         if listed.contains(text_in(row, 0)) { continue }
