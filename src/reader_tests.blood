@@ -152,7 +152,7 @@ test "keeps the entries of a feed that stops loading, and says why" {
     }
 }
 
-test "tries a server out of reach again in the next round" {
+test "tries a server out of reach again ten minutes later" {
     provide {
         http.Client.Stub(http.ClientStubConfig.empty()), std.sys.MemFs, std.sys.Clock.Test,
         std.sys.Stdio.Capture, std.tasks.PoolTasks,
@@ -162,10 +162,107 @@ test "tries a server out of reach again in the next round" {
         write_list([A])?
         http.ClientStubCtrl.add_route(http.StubRoute.err(.Get, .Url { url: A }, .Connect { detail: "refused" }))
         assert news_after(state).feeds[0].problem == .Some("connect: refused")
+        assert http.ClientStubCtrl.request_count() == 4
+        std.sys.Clock.Test.advance(std.time.seconds(600))
         http.ClientStubCtrl.clear_routes()
         answer(A, 200, rss(["Back"]))
         assert news_after(state).feeds[0].problem is .None
         assert on_page()? == "Back"
+    }
+}
+
+test "retries a 503 at once, then after ten minutes and then hourly" {
+    provide {
+        http.Client.Stub(http.ClientStubConfig.empty()), std.sys.MemFs, std.sys.Clock.Test,
+        std.sys.Stdio.Capture, std.tasks.PoolTasks,
+    } {
+        let state = std.sync.Shared.new_mutex(no_news())
+        defer std.sync.Shared.release_mutex(move state)
+        write_list([A])?
+        answer(A, 503, "")
+        let news = news_after(state)
+        assert news.feeds[0].problem == .Some("HTTP 503 Service Unavailable")
+        assert http.ClientStubCtrl.request_count() == 4
+        read_round(test_plan(), state)
+        assert http.ClientStubCtrl.request_count() == 4
+        std.sys.Clock.Test.advance(std.time.seconds(600))
+        read_round(test_plan(), state)
+        assert http.ClientStubCtrl.request_count() == 8
+        std.sys.Clock.Test.advance(std.time.seconds(600))
+        read_round(test_plan(), state)
+        assert http.ClientStubCtrl.request_count() == 8
+        http.ClientStubCtrl.clear_routes()
+        answer(A, 200, rss(["Back"]))
+        std.sys.Clock.Test.advance(std.time.seconds(3_000))
+        let news = news_after(state)
+        assert news.feeds[0].problem is .None
+        assert on_page()? == "Back"
+        assert http.ClientStubCtrl.request_count() == 9
+        std.sys.Clock.Test.advance(std.time.seconds(600))
+        read_round(test_plan(), state)
+        assert http.ClientStubCtrl.request_count() == 9
+        std.sys.Clock.Test.advance(std.time.seconds(3_000))
+        read_round(test_plan(), state)
+        assert http.ClientStubCtrl.request_count() == 10
+    }
+}
+
+test "does not retry a 404 at once, but asks again ten minutes later" {
+    provide {
+        http.Client.Stub(http.ClientStubConfig.empty()), std.sys.MemFs, std.sys.Clock.Test,
+        std.sys.Stdio.Capture, std.tasks.PoolTasks,
+    } {
+        let state = std.sync.Shared.new_mutex(no_news())
+        defer std.sync.Shared.release_mutex(move state)
+        write_list([A])?
+        answer(A, 404, "gone")
+        assert news_after(state).feeds[0].problem == .Some("HTTP 404 Not Found")
+        assert http.ClientStubCtrl.request_count() == 1
+        std.sys.Clock.Test.advance(std.time.seconds(600))
+        http.ClientStubCtrl.clear_routes()
+        answer(A, 200, rss(["Back"]))
+        assert news_after(state).feeds[0].problem is .None
+        assert on_page()? == "Back"
+        assert http.ClientStubCtrl.request_count() == 2
+    }
+}
+
+test "waits as long as the server asks" {
+    provide {
+        http.Client.Stub(http.ClientStubConfig.empty()), std.sys.MemFs, std.sys.Clock.Test,
+        std.sys.Stdio.Capture, std.tasks.PoolTasks,
+    } {
+        let state = std.sync.Shared.new_mutex(no_news())
+        defer std.sync.Shared.release_mutex(move state)
+        write_list([A])?
+        let headers = http.ClientHeaders.new()
+        headers.set("Retry-After", "3")?
+        http.ClientStubCtrl.add_route(http.StubRoute.ok(.Get, .Url { url: A }, 503u16, move headers, std.bytes.of_str("")))
+        assert news_after(state).feeds[0].problem == .Some("HTTP 503 Service Unavailable")
+        assert http.ClientStubCtrl.request_count() == 4
+        assert std.sys.Clock.Test.reading() >= 9_000_000_000u64
+    }
+}
+
+test "asks YouTube and other feeds, and keeps each answer on its feed" {
+    provide {
+        http.Client.Stub(http.ClientStubConfig.empty()), std.sys.MemFs, std.sys.Clock.Test,
+        std.sys.Stdio.Capture, std.tasks.PoolTasks,
+    } {
+        let state = std.sync.Shared.new_mutex(no_news())
+        defer std.sync.Shared.release_mutex(move state)
+        let one = "https://www.youtube.com/feeds/videos.xml?channel_id=UC1"
+        let two = "https://www.youtube.com/feeds/videos.xml?channel_id=UC2"
+        write_list([A, one.clone(), two.clone()])?
+        answer(A, 200, rss(["Other"]))
+        answer(one, 200, rss(["One"]))
+        answer(two, 200, rss(["Two"]))
+        let news = news_after(state)
+        assert [feed.source.url.clone() for feed in news.feeds] == [A, one, two]
+        for feed in news.feeds { assert feed.problem is .None }
+        assert http.ClientStubCtrl.request_count() == 3
+        let page = on_page()?
+        assert page.contains("Other") && page.contains("One") && page.contains("Two")
     }
 }
 

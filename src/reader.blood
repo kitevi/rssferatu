@@ -3,6 +3,12 @@ namespace rssferatu
 priv const MAX_FEED_BYTES: u64 = 8_388_608
 priv const FETCH_TIMEOUT_MS: u64 = 30_000
 priv const FETCHES_AT_ONCE: u64 = 6
+priv const YOUTUBE_FETCHES_AT_ONCE: u64 = 2
+priv const RETRY_ATTEMPTS: u64 = 4
+priv const RETRY_BASE_MS: u64 = 1_000
+priv const RETRY_MAX_MS: u64 = 8_000
+priv const RETRY_DEADLINE_MS: u64 = 20_000
+priv const QUICK_RETRY_SECONDS: i64 = 600
 priv const YOUTUBE: str = "https://www.youtube.com/"
 
 /// A feed and what its server last said. When a fetch fails, `problem` says why.
@@ -14,8 +20,12 @@ priv struct Feed {
     /// The channel behind a YouTube feed.
     channel: Option<str> = .None,
     problem: Option<str> = .None,
-    /// When the server last answered. A server out of reach is tried again in the next round.
+    /// When the server last answered.
     answered: Option<std.time.Timestamp> = .None,
+    /// How many times in a row asking this feed failed.
+    failures: u64 = 0,
+    /// When it last failed, so that it can be asked again soon.
+    failed_at: Option<std.time.Timestamp> = .None,
     etag: Option<str> = .None,
     modified: Option<str> = .None,
 }
@@ -92,13 +102,24 @@ priv fn read_round(plan: ReadingPlan, state: std.sync.Shared<std.sync.Mutex<Stat
 priv fn ask_due(mut feeds: Vec<Feed>, now: std.time.Timestamp, every: std.time.Duration)
     needs { http.Client, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } {
     let before = feeds.clone()
-    let asked = before.count { feed => is_due(feed, now, every) }
-    if asked == 0 { return }
-    feeds = std.tasks.for_n_bounded(before.len(), FETCHES_AT_ONCE) { i =>
-        if is_due(before[i], now, every) { ask(before[i], now) } else { before[i].clone() }
+    let due: Vec<u64> = []
+    for i in 0..before.len() {
+        if is_due(before[i], now, every) { due.push(i) }
     }
+    let asked = due.len()
+    if asked == 0 { return }
+    let youtube: Vec<u64> = []
+    let others: Vec<u64> = []
+    for i in due {
+        if fetch_address(before[i]).starts_with(YOUTUBE) { youtube.push(i) } else { others.push(i) }
+    }
+    let other_done = std.tasks.for_n_bounded(others.len(), FETCHES_AT_ONCE) { j => ask(before[others[j]], now) }
+    if std.tasks.scope_cancelled() { return }
+    let youtube_done = std.tasks.for_n_bounded(youtube.len(), YOUTUBE_FETCHES_AT_ONCE) { j => ask(before[youtube[j]], now) }
     // A cancelled round has cut its fetches short, which says nothing about the feeds.
     if std.tasks.scope_cancelled() { return }
+    for j in 0..others.len() { feeds[others[j]] = other_done[j].clone() }
+    for j in 0..youtube.len() { feeds[youtube[j]] = youtube_done[j].clone() }
     let failing = feeds.count { feed => feed.problem is .Some(_) }
     log_line("feeds: asked $asked of ${feeds.len()}; $failing not loading")
 }
@@ -127,26 +148,30 @@ priv fn follow(sources: Vec<Source>, known: Vec<Feed>) -> Vec<Feed> {
 }
 
 priv fn is_due(feed: Feed, now: std.time.Timestamp, every: std.time.Duration) -> bool {
-    feed.answered.map_or(true) { move last => std.time.between(last, now).ns >= every.ns }
+    if feed.failures == 0 {
+        return feed.answered.map_or(true) { move last => std.time.between(last, now).ns >= every.ns }
+    }
+    let wait = if feed.failures == 1 { std.time.seconds(QUICK_RETRY_SECONDS) } else { every }
+    feed.failed_at.map_or(true) { move last => std.time.between(last, now).ns >= wait.ns }
 }
 
 /// `feed` after asking its server for news. With a broken rule there is no point in asking.
-priv fn ask(feed: Feed, now: std.time.Timestamp) -> Feed needs { http.Client } {
+priv fn ask(feed: Feed, now: std.time.Timestamp) -> Feed needs { http.Client, std.sys.Clock } {
     try { let _ = read_rules(feed.source.rules, unix_seconds(now))? } catch {
-        RuleError { reason } => return Feed { problem: .Some(reason), ..feed.clone() },
+        RuleError { reason } => return Feed { problem: .Some(reason), failures: feed.failures + 1, failed_at: .Some(now), ..feed.clone() },
     }
     let request = try { request_for(feed)? } catch {
         // The next round asks without naming a copy.
-        bad => return Feed { problem: .Some("its ETag or date is unusable: ${std.text.show(bad)}"), etag: .None, modified: .None, ..feed.clone() },
+        bad => return Feed { problem: .Some("its ETag or date is unusable: ${std.text.show(bad)}"), etag: .None, modified: .None, failures: feed.failures + 1, failed_at: .Some(now), ..feed.clone() },
     }
     let reply = try {
-        let reply = http.execute_with_redirects(request, http.RedirectConfig {})?
-        if reply.status == 304 { return Feed { problem: .None, answered: .Some(now), ..feed.clone() } }
+        let reply = http.execute_with_retry_and_redirects(request, retry_config(feed), http.RedirectConfig {})?
+        if reply.status == 304 { return Feed { problem: .None, answered: .Some(now), failures: 0, failed_at: .None, ..feed.clone() } }
         reply.filter_status_ok()?
     } catch {
         err => {
             let answered: Option<std.time.Timestamp> = if err is .Response { .. } { .Some(now) } else { feed.answered }
-            return Feed { problem: .Some(failure(err)), answered, ..feed.clone() }
+            return Feed { problem: .Some(failure(err)), answered, failures: feed.failures + 1, failed_at: .Some(now), ..feed.clone() }
         },
     }
     try {
@@ -157,18 +182,36 @@ priv fn ask(feed: Feed, now: std.time.Timestamp) -> Feed needs { http.Client } {
             channel: if feed.source.url.starts_with(YOUTUBE) && !document.author.is_empty() { .Some(document.author) } else { .None },
             problem: .None,
             answered: .Some(now),
+            failures: 0,
+            failed_at: .None,
             etag: reply.header("ETag"),
             modified: reply.header("Last-Modified"),
         }
     } catch {
-        FeedError { reason } => Feed { problem: .Some(reason), answered: .Some(now), ..feed.clone() },
+        FeedError { reason } => Feed { problem: .Some(reason), answered: .Some(now), failures: feed.failures + 1, failed_at: .Some(now), ..feed.clone() },
     }
 }
+
+/// How a fetch is retried: a few quick tries with spreading delays, inside one short deadline.
+priv fn retry_config(feed: Feed) -> http.RetryConfig {
+    http.RetryConfig.backoff(http.BackoffOptions {
+        attempts: RETRY_ATTEMPTS,
+        base_ms: RETRY_BASE_MS,
+        max_delay_ms: RETRY_MAX_MS,
+        deadline_ms: .Some(RETRY_DEADLINE_MS),
+        seed: std.hash.xxh64(std.bytes.of_str(feed.source.url), 0u64),
+        jitter: true,
+        respect_retry_after: true,
+    })
+}
+
+/// The address a feed is fetched from: its rewrite, when it has one.
+priv fn fetch_address(feed: Feed) -> str { feed.source.rewritten.clone() ?? feed.source.url.clone() }
 
 /// A request for `feed` that names the copy already here, so that a server with nothing new can say
 /// so instead of sending it all again.
 priv fn request_for(feed: Feed) -> http.ClientRequest fails { http.InvalidHeader } {
-    let request = http.ClientRequest.get(feed.source.rewritten ?? feed.source.url.clone())
+    let request = http.ClientRequest.get(fetch_address(feed))
         .with_max_response_bytes(MAX_FEED_BYTES)
         .with_timeout(http.ClientTimeout { total_ms: FETCH_TIMEOUT_MS, ..http.ClientTimeout.default() })
     if feed.etag is .Some(etag) { request = request.with_header("If-None-Match", etag)? }
