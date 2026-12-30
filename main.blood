@@ -1,23 +1,25 @@
 namespace rssferatu
 
 pub fn main() -> u8 needs { std.sys.Host, std.sys.ProcSys } fails { std.sys.IoError, std.os.Errno, http.RouteConflict } {
-    cli.run_as<Options>("rssferatu", build_info()) { options =>
-        log_line(build_info())
-        let .Some(config) = Config.open() else { return 1 }
-        let port = config.port()
-        let store = path_beside_program(STORE_FILE) ?? STORE_FILE
-        let state = std.sync.Shared.new_mutex(first_state(store, config.passphrase())?)
-        defer std.sync.Shared.release_mutex(move state)
-        let plan = update_plan(VERSION, options, move config)
-        let updated = provide { std.tasks.PoolTasks, ReaderApp(state) } { serve(plan, reading_plan(), state, port)? }
-        if updated && plan is .Some(plan) { restart(plan.path) } else { 0 }
+    provide { tls.Unaudited } {
+        cli.run_as<Options>("rssferatu", build_info()) { options =>
+            log_line(build_info())
+            let .Some(config) = Config.open() else { return 1 }
+            let port = config.port()
+            let store = path_beside_program(STORE_FILE) ?? STORE_FILE
+            let state = std.sync.Shared.new_mutex(first_state(store, config.passphrase())?)
+            defer std.sync.Shared.release_mutex(move state)
+            let plan = update_plan(VERSION, options, move config)
+            let updated = provide { std.tasks.PoolTasks, ReaderApp(state) } { serve(plan, reading_plan(), state, port)? }
+            if updated && plan is .Some(plan) { restart(plan.path) } else { 0 }
+        }
     }
 }
 
 /// Serves until SIGINT or SIGTERM arrives or `plan` has installed an update, then lets the requests
 /// in flight finish. Answers whether to start the installed program.
 priv fn serve(plan: Option<UpdatePlan>, reading: ReadingPlan, state: std.sync.Shared<std.sync.Mutex<State>>, port: u16) -> bool
-    needs { http.App, std.sys.Host, std.tasks.Tasks } fails { std.sys.IoError, http.RouteConflict } {
+    needs { http.App, std.sys.Host, std.tasks.Tasks, tls.Tls } fails { std.sys.IoError, http.RouteConflict } {
     // Opened before the first fork, so that every other thread leaves these signals to the server.
     let signals = std.sys.Signals.open([.Int, .Term])?
     defer std.sys.Signals.close(move signals)?
