@@ -71,26 +71,6 @@ test "takes nothing on a web page for new until something on it is known" {
     }
 }
 
-test "forgets the old videos that were taken for news, but only once" {
-    provide { std.sys.MemFs } {
-        let day = std.time.days_from_civil(std.time.parse_date("2027-01-01")?)
-        let tube = feed_of("tube", [entry_of("later", day + 7), entry_of("starred", day), entry_of("false", day), Entry { content: "Hello", ..entry_of("described", day) }, entry_of("earlier", day - 2)])
-        tube.source.url = "https://www.youtube.com/feeds/videos.xml?channel_id=UC1"
-        let blog = feed_of("blog", [entry_of("post", day)])
-        assert on_day(day, [tube.clone(), blog])? == "later ${day + 7}, post $day, starred $day, false $day, described $day, earlier ${day - 2}"
-        set_bookmark(STORE, 4, true, day * DAY)?
-        let _ = prepare_store(STORE, "secret")?
-        assert on_shelf(.News)? == "later ${day + 7}, post $day, starred $day, described $day, earlier ${day - 2}"
-
-        tube.sparse = true
-        tube.fresh = .Some([entry_of(title, 0) for title in ["new", "later", "starred", "false", "described", "earlier"]])
-        let expected = "later ${day + 7}, new ${day + 1}, post $day, starred $day, described $day, earlier ${day - 2}"
-        assert on_day(day + 1, [tube, quiet("blog")])? == expected
-        let _ = prepare_store(STORE, "secret")?
-        assert on_shelf(.News)? == expected
-    }
-}
-
 /// The news page's visible entries as `title=day`, sorted.
 priv fn news_days() -> str needs { std.sys.Fs } fails { bsqlite.Error } {
     let parts = ["${row.title}=${unix_seconds(row.date) / DAY}" for row in list(STORE, Page { shelf: .News })?.rows]

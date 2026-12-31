@@ -40,12 +40,6 @@ priv const WRITE_ENTRY: str = "INSERT INTO entries (id, feed, guid, source, titl
     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
     ON CONFLICT (id) DO UPDATE SET guid = ?3, source = ?4, title = ?5, link = ?6, date = ?7, shown = ?8, gone = ?9, author = ?10, tags = ?11, comments = ?12, content = ?13"
 
-/// Undoes, once, that version 2026.1231.51544 took old YouTube videos for news.
-priv const FORGET_FALSE_NEWS: str = "DELETE FROM entries
-    WHERE date >= unixepoch('2026-12-31 05:14:04') AND date < unixepoch('2027-01-07')
-    AND feed LIKE 'https://www.youtube.com/feeds/%' AND content = '' AND bookmarked IS NULL;
-PRAGMA user_version = 1;"
-
 /// The two lists of entries that a page can show.
 @derive(Copy, Eq, Show)
 priv enum Shelf { News, Bookmarks }
@@ -68,7 +62,6 @@ priv fn prepare_store(path: str, random: str) -> str needs { std.sys.Fs } fails 
     let db = bsqlite.Database.open_rw(path)?
     defer bsqlite.Database.close(move db)
     let _ = db.exec(TABLES)?
-    if db.query("PRAGMA user_version")?.rows[0].vals[0].as_i64() == .Some(0) { let _ = db.exec(FORGET_FALSE_NEWS)? }
     let _ = db.exec_params("INSERT OR IGNORE INTO secret VALUES (1, ?1)", [sql_text(random)])?
     text_in(db.query("SELECT value FROM secret")?.rows[0], 0)
 }
