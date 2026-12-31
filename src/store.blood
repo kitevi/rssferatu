@@ -144,6 +144,12 @@ priv fn merge(mut stored: Vec<Stored>, feed: Feed, entries: Vec<Entry>, now: i64
         if place == stored.len() { stored.push(Stored { entry: Entry { published: first_seen, ..entry.clone() } }) }
         places.insert(entry.guid.clone(), place)
         if entry.published is .None { entry.published = stored[place].entry.published }
+        if feed.sparse {
+            if entry.content.is_empty() { entry.content = stored[place].entry.content.clone() }
+            if entry.tags.is_empty() { entry.tags = stored[place].entry.tags.clone() }
+            if entry.comments.is_empty() { entry.comments = stored[place].entry.comments.clone() }
+            if entry.author.is_empty() { entry.author = stored[place].entry.author.clone() }
+        }
         stored[place].entry = move entry
         stored[place].gone = .None
     }

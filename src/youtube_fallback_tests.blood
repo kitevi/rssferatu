@@ -1,0 +1,201 @@
+namespace rssferatu
+
+priv const YFB_CH_URL: str = "https://www.youtube.com/feeds/videos.xml?channel_id=UC1234567890"
+priv const YFB_CH_PAGE: str = "https://www.youtube.com/channel/UC1234567890/videos?hl=en"
+priv const YFB_PL_URL: str = "https://www.youtube.com/feeds/videos.xml?playlist_id=UULFabcdefgh"
+priv const YFB_PL_PAGE: str = "https://www.youtube.com/playlist?list=UULFabcdefgh&hl=en"
+
+priv fn yfb_wrap(json: str) -> str { "<html><script>var ytInitialData = $json;</script></html>" }
+
+test "names the page behind a YouTube feed address" {
+    assert youtube_page_url(YFB_CH_URL) == .Some(YFB_CH_PAGE)
+    assert youtube_page_url(YFB_PL_URL) == .Some(YFB_PL_PAGE)
+    assert youtube_page_url("https://www.youtube.com/feeds/videos.xml?hl=en&channel_id=UC1234567890") == .Some(YFB_CH_PAGE)
+    assert youtube_page_url("https://www.youtube.com/feeds/videos.xml?channel_id=") is .None
+    assert youtube_page_url("https://www.youtube.com/feeds/videos.xml?channel_id=UC%2Fbad") is .None
+    assert youtube_page_url("https://example.com/feeds/videos.xml?channel_id=UC123") is .None
+    assert youtube_page_url("https://www.youtube.com/@someone") is .None
+}
+
+test "reads videos from the current lockup layout in page order, once each" {
+    let json = r#"{
+      "metadata": {"channelMetadataRenderer": {"title": "Basic Logic"}},
+      "contents": {"items": [
+        {"richItemRenderer": {"content": {"lockupViewModel": {
+          "contentId": "XR6gR8I6nvI",
+          "contentType": "LOCKUP_CONTENT_TYPE_VIDEO",
+          "metadata": {"lockupMetadataViewModel": {"title": {"content": "First & <best>"}}}
+        }}}},
+        {"richItemRenderer": {"content": {"lockupViewModel": {
+          "contentId": "shortsShelf",
+          "contentType": "LOCKUP_CONTENT_TYPE_PLAYLIST",
+          "metadata": {"lockupMetadataViewModel": {"title": {"content": "Not a video"}}}
+        }}}},
+        {"richItemRenderer": {"content": {"lockupViewModel": {
+          "contentId": "gL-RbiTIAVM",
+          "contentType": "LOCKUP_CONTENT_TYPE_VIDEO",
+          "metadata": {"lockupMetadataViewModel": {"title": {"content": "Second"}}}
+        }}}},
+        {"richItemRenderer": {"content": {"lockupViewModel": {
+          "contentId": "XR6gR8I6nvI",
+          "contentType": "LOCKUP_CONTENT_TYPE_VIDEO",
+          "metadata": {"lockupMetadataViewModel": {"title": {"content": "Repeat of first"}}}
+        }}}},
+        {"richItemRenderer": {"content": {"lockupViewModel": {
+          "contentId": "short",
+          "contentType": "LOCKUP_CONTENT_TYPE_SHORTS",
+          "metadata": {"lockupMetadataViewModel": {"title": {"content": "Short"}}}
+        }}}}
+      ]}}
+"#
+    let .Some(doc) = parse_youtube_page(yfb_wrap(json)) else {
+        assert false
+        return
+    }
+    assert doc.author == "Basic Logic"
+    assert doc.entries.len() == 2
+    assert doc.entries[0].guid == "yt:video:XR6gR8I6nvI"
+    assert doc.entries[0].title == "First & <best>"
+    assert doc.entries[0].link == .Some("https://www.youtube.com/watch?v=XR6gR8I6nvI")
+    assert doc.entries[0].published is .None
+    assert doc.entries[0].author == "Basic Logic"
+    assert doc.entries[1].guid == "yt:video:gL-RbiTIAVM"
+    assert doc.entries[1].title == "Second"
+}
+
+test "also reads the older videoRenderer layout and the window data marker" {
+    let json = r#"{
+      "contents": [
+        {"videoRenderer": {"videoId": "3PZPPdKRLHs", "title": {"runs": [{"text": "Old "}, {"text": "title"}]}}},
+        {"gridVideoRenderer": {"videoId": "PUeyl13VpQ0", "title": {"simpleText": "Grid title"}}},
+        {"videoRenderer": {"videoId": "bad", "title": {"simpleText": "Too short id"}}}
+      ]
+    }"#
+    let html = "<html><script>window[\"ytInitialData\"] = $json;</script></html>"
+    let .Some(doc) = parse_youtube_page(html) else {
+        assert false
+        return
+    }
+    assert doc.author == ""
+    assert doc.entries.len() == 2
+    assert doc.entries[0].title == "Old title"
+    assert doc.entries[1].title == "Grid title"
+}
+
+test "refuses pages without usable video data" {
+    assert parse_youtube_page("<html><title>Before you continue</title></html>") is .None
+    assert parse_youtube_page(yfb_wrap("{broken")) is .None
+    assert parse_youtube_page(yfb_wrap("{\"contents\":[]}")) is .None
+}
+
+test "when a YouTube feed 503s, reads the channel page and recovers with no duplicates" {
+    provide {
+        http.Client.Stub(http.ClientStubConfig.empty()), std.sys.MemFs, std.sys.Clock.Test,
+        std.sys.Stdio.Capture, std.tasks.PoolTasks,
+    } {
+        std.sys.Clock.Test.advance(std.time.seconds(2_000_000_000))
+        let state = std.sync.Shared.new_mutex(no_news())
+        defer std.sync.Shared.release_mutex(move state)
+        answer(YFB_CH_URL, 200, "<feed><title>Basic Logic</title><author><name>Basic Logic</name></author><entry><id>yt:video:XR6gR8I6nvI</id><title>First</title><link rel=\"alternate\" href=\"https://www.youtube.com/watch?v=XR6gR8I6nvI\"/><published>2026-12-23T12:00:00Z</published></entry></feed>")
+        write_list([YFB_CH_URL])?
+        read_round(test_plan(), state)
+        assert on_page()? == "First"
+
+        http.ClientStubCtrl.clear_routes()
+        answer(YFB_CH_URL, 503, "unavailable")
+        let html = yfb_wrap(r#"{ "metadata": { "channelMetadataRenderer": { "title": "Basic Logic" } }, "contents": [ { "lockupViewModel": { "contentId": "XR6gR8I6nvI", "contentType": "LOCKUP_CONTENT_TYPE_VIDEO", "metadata": { "lockupMetadataViewModel": { "title": { "content": "First" } } } } }, { "lockupViewModel": { "contentId": "gL-RbiTIAVM", "contentType": "LOCKUP_CONTENT_TYPE_VIDEO", "metadata": { "lockupMetadataViewModel": { "title": { "content": "Fresh" } } } } } ] }"#)
+        answer(YFB_CH_PAGE, 200, html)
+        std.sys.Clock.Test.advance(std.time.seconds(3_600))
+        assert news_after(state).feeds[0].problem is .None
+        assert http.ClientStubCtrl.request_count() == 6
+        assert on_page()? == "Fresh, First"
+        let sent = http.ClientStubCtrl.requests()
+        assert sent[5].url == YFB_CH_PAGE
+        assert sent[5].headers.get("Cookie") == .Some("SOCS=CAI")
+        assert sent[5].headers.get("User-Agent") is .Some(_)
+
+        std.sys.Clock.Test.advance(std.time.seconds(3_600))
+        read_round(test_plan(), state)
+        assert http.ClientStubCtrl.request_count() == 11
+        assert on_page()? == "Fresh, First"
+
+        http.ClientStubCtrl.clear_routes()
+        answer(YFB_CH_URL, 200, "<feed><title>Basic Logic</title><author><name>Basic Logic</name></author><entry><id>yt:video:gL-RbiTIAVM</id><title>Fresh exact</title><link rel=\"alternate\" href=\"https://www.youtube.com/watch?v=gL-RbiTIAVM\"/><published>2026-12-24T09:00:00Z</published></entry><entry><id>yt:video:XR6gR8I6nvI</id><title>First exact</title><link rel=\"alternate\" href=\"https://www.youtube.com/watch?v=XR6gR8I6nvI\"/><published>2026-12-23T12:00:00Z</published></entry></feed>")
+        std.sys.Clock.Test.advance(std.time.seconds(3_600))
+        assert news_after(state).feeds[0].problem is .None
+        assert on_page()? == "Fresh exact, First exact"
+    }
+}
+
+test "falls back to the playlist page for a YouTube playlist and names its owner" {
+    provide {
+        http.Client.Stub(http.ClientStubConfig.empty()), std.sys.MemFs, std.sys.Clock.Test,
+        std.sys.Stdio.Capture, std.tasks.PoolTasks,
+    } {
+        let state = std.sync.Shared.new_mutex(no_news())
+        defer std.sync.Shared.release_mutex(move state)
+        answer(YFB_PL_URL, 503, "unavailable")
+        let one = r#"{ "header": { "videoOwnerRenderer": { "title": { "runs": [{ "text": "Basic Logic" }] } } }, "contents": [{ "lockupViewModel": { "contentId": "9kpdaPrCUPI", "contentType": "LOCKUP_CONTENT_TYPE_VIDEO", "metadata": { "lockupMetadataViewModel": { "title": { "content": "Video one" } } } } }] }"#
+        answer(YFB_PL_PAGE, 200, yfb_wrap(one))
+        write_list([YFB_PL_URL])?
+        let news = news_after(state)
+        assert news.feeds[0].problem is .None
+        assert news.feeds[0].channel == .Some("Basic Logic")
+        assert on_page()? == ""
+
+        http.ClientStubCtrl.clear_routes()
+        answer(YFB_PL_URL, 503, "unavailable")
+        let two = one.replace("9kpdaPrCUPI", "gL-RbiTIAVM").replace("Video one", "Video two")
+        answer(YFB_PL_PAGE, 200, yfb_wrap(two))
+        std.sys.Clock.Test.advance(std.time.seconds(3_600))
+        assert news_after(state).feeds[0].problem is .None
+        assert on_page()? == "Video two"
+        let last = http.ClientStubCtrl.requests()
+        assert last[last.len() - 1].url == YFB_PL_PAGE
+    }
+}
+
+test "leaves the 503 alone when the page has nothing, and never falls back for other feeds" {
+    provide {
+        http.Client.Stub(http.ClientStubConfig.empty()), std.sys.MemFs, std.sys.Clock.Test,
+        std.sys.Stdio.Capture, std.tasks.PoolTasks,
+    } {
+        let state = std.sync.Shared.new_mutex(no_news())
+        defer std.sync.Shared.release_mutex(move state)
+        answer(YFB_CH_URL, 503, "unavailable")
+        answer(YFB_PL_URL, 503, "unavailable")
+        answer(YFB_CH_PAGE, 200, "<html>consent wall</html>")
+        answer(YFB_PL_PAGE, 503, "page also down")
+        answer(A, 503, "other feed down")
+        write_list([YFB_CH_URL, YFB_PL_URL, A])?
+        assert news_after(state).feeds.all { f => f.problem == .Some("HTTP 503 Service Unavailable") }
+        assert http.ClientStubCtrl.request_count() == 14
+        let page_hits = http.ClientStubCtrl.requests().count { r => r.url == YFB_CH_PAGE || r.url == YFB_PL_PAGE }
+        assert page_hits == 2
+    }
+}
+
+test "keeps the stored description when only the channel page answers" {
+    provide {
+        http.Client.Stub(http.ClientStubConfig.empty()), std.sys.MemFs, std.sys.Clock.Test,
+        std.sys.Stdio.Capture, std.tasks.PoolTasks,
+    } {
+        std.sys.Clock.Test.advance(std.time.seconds(2_000_000_000))
+        let state = std.sync.Shared.new_mutex(no_news())
+        defer std.sync.Shared.release_mutex(move state)
+        let atom = "<feed><title>Basic Logic</title><author><name>Basic Logic</name></author><entry><id>yt:video:XR6gR8I6nvI</id><title>First</title><link rel=\"alternate\" href=\"https://www.youtube.com/watch?v=XR6gR8I6nvI\"/><published>2026-12-23T12:00:00Z</published><media:group><media:description>Notes</media:description></media:group></entry></feed>"
+        answer(YFB_CH_URL, 200, atom)
+        std.sys.Fs.write(LIST, std.bytes.of_str("<opml><body><outline xmlUrl='$YFB_CH_URL' miniflux:keepFilterEntryRules='EntryContent=Notes'/></body></opml>"))?
+        read_round(test_plan(), state)
+        assert on_page()? == "First"
+
+        http.ClientStubCtrl.clear_routes()
+        answer(YFB_CH_URL, 503, "unavailable")
+        let html = yfb_wrap(r#"{ "metadata": { "channelMetadataRenderer": { "title": "Basic Logic" } }, "contents": [ { "lockupViewModel": { "contentId": "XR6gR8I6nvI", "contentType": "LOCKUP_CONTENT_TYPE_VIDEO", "metadata": { "lockupMetadataViewModel": { "title": { "content": "First" } } } } } ] }"#)
+        answer(YFB_CH_PAGE, 200, html)
+        std.sys.Clock.Test.advance(std.time.seconds(3_600))
+        assert news_after(state).feeds[0].problem is .None
+        assert on_page()? == "First"
+    }
+}
+

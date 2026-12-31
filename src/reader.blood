@@ -17,6 +17,7 @@ priv struct Feed {
     source: Source,
     /// What the last good fetch brought, until it is stored.
     fresh: Option<Vec<Entry>> = .None,
+    sparse: bool = false,
     /// The channel behind a YouTube feed.
     channel: Option<str> = .None,
     problem: Option<str> = .None,
@@ -171,7 +172,7 @@ priv fn ask(feed: Feed, now: std.time.Timestamp) -> Feed needs { http.Client, st
     } catch {
         err => {
             let answered: Option<std.time.Timestamp> = if err is .Response { .. } { .Some(now) } else { feed.answered }
-            return Feed { problem: .Some(failure(err)), answered, failures: feed.failures + 1, failed_at: .Some(now), ..feed.clone() }
+            return rescue_youtube_page(Feed { problem: .Some(failure(err)), answered, failures: feed.failures + 1, failed_at: .Some(now), ..feed.clone() }, now)
         },
     }
     try {
@@ -188,7 +189,7 @@ priv fn ask(feed: Feed, now: std.time.Timestamp) -> Feed needs { http.Client, st
             modified: reply.header("Last-Modified"),
         }
     } catch {
-        FeedError { reason } => Feed { problem: .Some(reason), answered: .Some(now), failures: feed.failures + 1, failed_at: .Some(now), ..feed.clone() },
+        FeedError { reason } => rescue_youtube_page(Feed { problem: .Some(reason), answered: .Some(now), failures: feed.failures + 1, failed_at: .Some(now), ..feed.clone() }, now),
     }
 }
 

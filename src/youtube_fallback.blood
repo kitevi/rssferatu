@@ -1,0 +1,178 @@
+namespace rssferatu
+
+priv fn yt_page_doc(url: str) -> Option<Document> needs { http.Client } {
+    let page_url = youtube_page_url(url) ?? return .None
+    let request = try {
+        http.ClientRequest.get(page_url)
+            .with_header("Cookie", "SOCS=CAI")?
+            .with_header("User-Agent", YT_PAGE_UA)?
+            .with_header("Accept-Language", "en-US,en;q=0.9")?
+            .with_max_response_bytes(YT_PAGE_MAX_BYTES)
+            .with_timeout(http.ClientTimeout { total_ms: YT_PAGE_TIMEOUT_MS, ..http.ClientTimeout.default() })
+    } catch { http.InvalidHeader.EmptyName | http.InvalidHeader.BadNameByte { .. } | http.InvalidHeader.BadValueByte { .. } | http.InvalidHeader.EmptyBearerToken => return .None }
+    let reply = try { http.execute_with_redirects(request, http.RedirectConfig {}).filter_status_ok()? } catch { http.ClientError.Request { .. } | http.ClientError.Response { .. } => return .None }
+    let raw = try { std.text.from_utf8_slice(reply.body)? } catch { std.Malformed { .. } => return .None }
+    parse_youtube_page(raw)
+}
+
+// Seam: delete this file, its tests and the `rescue_youtube_page` calls in `reader.blood` to remove.
+
+priv const YT_PAGE_MAX_BYTES: u64 = 6_000_000
+priv const YT_PAGE_TIMEOUT_MS: u64 = 20_000
+priv const YT_JSON_MAX_BYTES: u64 = 4_000_000
+priv const YT_PAGE_DEPTH: u64 = 128
+priv const YT_PAGE_UA: str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+priv const YT_FEED_PREFIX: str = "https://www.youtube.com/feeds/videos.xml?"
+
+priv fn youtube_page_url(url: str) -> Option<str> {
+    if !url.starts_with(YT_FEED_PREFIX) { return .None }
+    let query = url[YT_FEED_PREFIX.len()..url.len()]
+    let channel = std.url.query_param(query, "channel_id") ?? ""
+    if yt_id_ok(channel) { return .Some("https://www.youtube.com/channel/$channel/videos?hl=en") }
+    let playlist = std.url.query_param(query, "playlist_id") ?? ""
+    if yt_id_ok(playlist) { return .Some("https://www.youtube.com/playlist?list=$playlist&hl=en") }
+    .None
+}
+
+priv fn yt_id_ok(s: str) -> bool {
+    if s.is_empty() { return false }
+    std.bytes.of_str(s).all { b => std.text.is_ascii_alnum(b) || b == 45 || b == 95 }
+}
+
+priv fn rescue_youtube_page(move failed: Feed, now: std.time.Timestamp) -> Feed needs { http.Client } {
+    let .Some(doc) = yt_page_doc(failed.source.url) else { return failed }
+
+    Feed {
+        fresh: .Some(doc.entries),
+        sparse: true,
+        channel: if !doc.author.is_empty() { .Some(doc.author) } else { failed.channel.clone() },
+        problem: .None,
+        answered: .Some(now),
+        failures: 0,
+        failed_at: .None,
+        ..move failed
+    }
+}
+
+priv fn parse_youtube_page(html: str) -> Option<Document> {
+    let json = yt_initial_json(html) ?? return .None
+    let bytes = std.bytes.of_str(json)
+    let doc = try { std.json.Doc.parse_bytes(bytes)? } catch { std.json.Bad { .. } => return .None }
+    let root = doc.root()
+    let author = yt_str_at(root, ["metadata", "channelMetadataRenderer", "title"])
+    let author = if !author.is_empty() { author } else { yt_first_owner(root, 0) }
+    let seen = std.BTreeSet.new<str>()
+    let entries: Vec<Entry> = []
+    yt_collect(root, author, mut seen, mut entries, 0)
+    if entries.is_empty() { return .None }
+    .Some(Document { entries, author })
+}
+
+priv fn yt_initial_json(html: str) -> Option<str> {
+    for marker in ["var ytInitialData = ", "window[\"ytInitialData\"] = "] {
+        let start = (try { html.find(marker)? } catch { std.NotFound { .. } => continue }) + marker.len()
+        let stop = try { html[start..html.len()].find(";</script>")? } catch { std.NotFound { .. } => continue }
+        if stop > 0 && stop <= YT_JSON_MAX_BYTES { return .Some(html[start..start + stop].clone()) }
+    }
+    .None
+}
+
+priv fn yt_str_at(v: std.json.DocNode, keys: Vec<str>) -> str { yt_str_walk(v, keys, 0) }
+
+priv fn yt_str_walk(v: std.json.DocNode, keys: Vec<str>, at: u64) -> str {
+    if at >= keys.len() { return (v.as_str() ?? "").trim() }
+    let next = v.get(keys[at]) ?? return ""
+    yt_str_walk(next, keys, at + 1)
+}
+
+priv fn yt_owner_name(v: std.json.DocNode) -> str {
+    let .Some(owner) = v.get("videoOwnerRenderer") else { return "" }
+    let .Some(title) = owner.get("title") else { return "" }
+    yt_runs_text(title)
+}
+
+priv fn yt_first_owner(n: std.json.DocNode, depth: u64) -> str {
+    if depth > YT_PAGE_DEPTH { return "" }
+    let direct = yt_owner_name(n)
+    if !direct.is_empty() { return direct }
+    if n.is_array() {
+        let it = n.elems()
+        while it.next(n) is .Some(el) {
+            let name = yt_first_owner(el, depth + 1)
+            if !name.is_empty() { return name }
+        }
+    } else if n.is_object() {
+        let it = n.fields()
+        while it.next(n) is .Some(field) {
+            let name = yt_first_owner(field.value, depth + 1)
+            if !name.is_empty() { return name }
+        }
+    }
+    ""
+}
+
+priv fn yt_collect(n: std.json.DocNode, author: str, mut seen: std.BTreeSet<str>, mut out: Vec<Entry>, depth: u64) {
+    if depth > YT_PAGE_DEPTH { return }
+    if n.is_array() {
+        let it = n.elems()
+        while it.next(n) is .Some(el) { yt_collect(el, author, mut seen, mut out, depth + 1) }
+        return
+    }
+    if !n.is_object() { return }
+    let it = n.fields()
+    while it.next(n) is .Some(field) {
+        let child = field.value
+        if field.key_eq("lockupViewModel") {
+            if yt_add_lockup(child, author, mut seen, mut out) { continue }
+        } else if field.key_eq("videoRenderer") || field.key_eq("gridVideoRenderer") {
+            if yt_add_renderer(child, author, mut seen, mut out) { continue }
+        }
+        yt_collect(child, author, mut seen, mut out, depth + 1)
+    }
+}
+
+priv fn yt_add_lockup(v: std.json.DocNode, author: str, mut seen: std.BTreeSet<str>, mut out: Vec<Entry>) -> bool {
+    let kind = yt_str_at(v, ["contentType"])
+    if kind != "LOCKUP_CONTENT_TYPE_VIDEO" { return false }
+    let id = yt_str_at(v, ["contentId"])
+    let title = yt_str_at(v, ["metadata", "lockupMetadataViewModel", "title", "content"])
+    if yt_video_id_ok(id) && !title.is_empty() { yt_push_video(id, title, author, mut seen, mut out) }
+    true
+}
+
+priv fn yt_add_renderer(v: std.json.DocNode, author: str, mut seen: std.BTreeSet<str>, mut out: Vec<Entry>) -> bool {
+    let id = yt_str_at(v, ["videoId"])
+    if !yt_video_id_ok(id) { return false }
+    let title = yt_str_at(v, ["title", "simpleText"])
+    let title = if !title.is_empty() { title } else { yt_runs_text(v.get("title") ?? v) }
+    if title.is_empty() { return true }
+    yt_push_video(id, title, author, mut seen, mut out)
+    true
+}
+
+priv fn yt_runs_text(node: std.json.DocNode) -> str {
+    let direct = yt_str_at(node, ["simpleText"])
+    if !direct.is_empty() { return direct }
+    let parts: Vec<str> = []
+    let runs = node.get("runs") ?? return ""
+    let it = runs.elems()
+    while it.next(runs) is .Some(run) {
+        if run.get("text") is .Some(t) {
+            if t.as_str() is .Some(text) { parts.push(text) }
+        }
+    }
+    one_line(std.text.join(parts, ""))
+}
+
+priv fn yt_push_video(id: str, title: str, author: str, mut seen: std.BTreeSet<str>, mut out: Vec<Entry>) {
+    if !seen.insert(id.clone()) { return }
+    out.push(Entry {
+        guid: "yt:video:$id",
+        title: one_line(title),
+        link: .Some("https://www.youtube.com/watch?v=$id"),
+        published: .None,
+        author: author.clone(),
+    })
+}
+
+priv fn yt_video_id_ok(id: str) -> bool { id.len() == 11 && yt_id_ok(id) }
