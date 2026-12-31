@@ -136,7 +136,7 @@ priv fn yt_add_lockup(v: std.json.DocNode, author: str, mut seen: std.BTreeSet<s
     if kind != "LOCKUP_CONTENT_TYPE_VIDEO" { return false }
     let id = yt_str_at(v, ["contentId"])
     let title = yt_str_at(v, ["metadata", "lockupMetadataViewModel", "title", "content"])
-    if yt_video_id_ok(id) && !title.is_empty() { yt_push_video(id, title, author, mut seen, mut out) }
+    if yt_video_id_ok(id) && !title.is_empty() && !yt_members_only(v) { yt_push_video(id, title, author, mut seen, mut out) }
     true
 }
 
@@ -145,10 +145,12 @@ priv fn yt_add_renderer(v: std.json.DocNode, author: str, mut seen: std.BTreeSet
     if !yt_video_id_ok(id) { return false }
     let title = yt_str_at(v, ["title", "simpleText"])
     let title = if !title.is_empty() { title } else { yt_runs_text(v.get("title") ?? v) }
-    if title.is_empty() { return true }
+    if title.is_empty() || yt_members_only(v) { return true }
     yt_push_video(id, title, author, mut seen, mut out)
     true
 }
+
+priv fn yt_members_only(video: std.json.DocNode) -> bool { std.bytes.rfind(video.raw_bytes(), "_MEMBERS_ONLY\"") is .Some(_) }
 
 priv fn yt_runs_text(node: std.json.DocNode) -> str {
     let direct = yt_str_at(node, ["simpleText"])

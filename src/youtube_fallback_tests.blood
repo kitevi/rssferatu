@@ -82,6 +82,27 @@ test "also reads the older videoRenderer layout and the window data marker" {
     assert doc.entries[1].title == "Grid title"
 }
 
+test "skips videos for members only, but no others with a badge" {
+    for (badge, titles) in [("MEMBERS_ONLY", "Open"), ("COMMERCE", "Marked, Marked too, Open")] {
+        let json = r#"{"contents": [
+          {"lockupViewModel": {"contentId": "XR6gR8I6nvI", "contentType": "LOCKUP_CONTENT_TYPE_VIDEO", "metadata": {"lockupMetadataViewModel": {
+            "title": {"content": "Marked"},
+            "metadata": {"contentMetadataViewModel": {"metadataRows": [
+              {"metadataParts": [{"text": {"content": "9d ago"}}]},
+              {"badges": [{"badgeViewModel": {"badgeText": "Any", "badgeStyle": "BADGE_%"}}]}
+            ]}}
+          }}}},
+          {"videoRenderer": {"videoId": "3PZPPdKRLHs", "title": {"simpleText": "Marked too"}, "badges": [{"metadataBadgeRenderer": {"style": "BADGE_STYLE_TYPE_%"}}]}},
+          {"lockupViewModel": {"contentId": "gL-RbiTIAVM", "contentType": "LOCKUP_CONTENT_TYPE_VIDEO", "metadata": {"lockupMetadataViewModel": {"title": {"content": "Open"}}}}}
+        ]}"#.replace("%", badge)
+        let .Some(doc) = parse_youtube_page(yfb_wrap(json)) else {
+            assert false
+            return
+        }
+        assert std.text.join([entry.title.clone() for entry in doc.entries], ", ") == titles
+    }
+}
+
 test "refuses pages without usable video data" {
     assert parse_youtube_page("<html><title>Before you continue</title></html>") is .None
     assert parse_youtube_page(yfb_wrap("{broken")) is .None
@@ -103,7 +124,7 @@ test "when a YouTube feed 503s, reads the channel page and recovers with no dupl
 
         http.ClientStubCtrl.clear_routes()
         answer(YFB_CH_URL, 503, "unavailable")
-        let html = yfb_wrap(r#"{ "metadata": { "channelMetadataRenderer": { "title": "Basic Logic" } }, "contents": [ { "lockupViewModel": { "contentId": "XR6gR8I6nvI", "contentType": "LOCKUP_CONTENT_TYPE_VIDEO", "metadata": { "lockupMetadataViewModel": { "title": { "content": "First" } } } } }, { "lockupViewModel": { "contentId": "gL-RbiTIAVM", "contentType": "LOCKUP_CONTENT_TYPE_VIDEO", "metadata": { "lockupMetadataViewModel": { "title": { "content": "Fresh" } } } } } ] }"#)
+        let html = yfb_wrap(r#"{ "metadata": { "channelMetadataRenderer": { "title": "Basic Logic" } }, "contents": [ { "lockupViewModel": { "contentId": "gL-RbiTIAVM", "contentType": "LOCKUP_CONTENT_TYPE_VIDEO", "metadata": { "lockupMetadataViewModel": { "title": { "content": "Fresh" } } } } }, { "lockupViewModel": { "contentId": "XR6gR8I6nvI", "contentType": "LOCKUP_CONTENT_TYPE_VIDEO", "metadata": { "lockupMetadataViewModel": { "title": { "content": "First" } } } } }, { "lockupViewModel": { "contentId": "9kpdaPrCUPI", "contentType": "LOCKUP_CONTENT_TYPE_VIDEO", "metadata": { "lockupMetadataViewModel": { "title": { "content": "Years old" } } } } } ] }"#)
         answer(YFB_CH_PAGE, 200, html)
         std.sys.Clock.Test.advance(std.time.seconds(3_600))
         assert news_after(state).feeds[0].problem is .None
@@ -145,7 +166,7 @@ test "falls back to the playlist page for a YouTube playlist and names its owner
 
         http.ClientStubCtrl.clear_routes()
         answer(YFB_PL_URL, 503, "unavailable")
-        let two = one.replace("9kpdaPrCUPI", "gL-RbiTIAVM").replace("Video one", "Video two")
+        let two = r#"{ "contents": [{ "lockupViewModel": { "contentId": "gL-RbiTIAVM", "contentType": "LOCKUP_CONTENT_TYPE_VIDEO", "metadata": { "lockupMetadataViewModel": { "title": { "content": "Video two" } } } } }, { "lockupViewModel": { "contentId": "9kpdaPrCUPI", "contentType": "LOCKUP_CONTENT_TYPE_VIDEO", "metadata": { "lockupMetadataViewModel": { "title": { "content": "Video one" } } } } }] }"#
         answer(YFB_PL_PAGE, 200, yfb_wrap(two))
         std.sys.Clock.Test.advance(std.time.seconds(3_600))
         assert news_after(state).feeds[0].problem is .None
