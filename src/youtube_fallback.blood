@@ -8,7 +8,7 @@ priv fn yt_page_doc(url: str) -> Option<Document> needs { http.Client } {
             .with_header("User-Agent", YT_PAGE_UA)?
             .with_header("Accept-Language", "en-US,en;q=0.9")?
             .with_max_response_bytes(YT_PAGE_MAX_BYTES)
-            .with_timeout(http.ClientTimeout { total_ms: YT_PAGE_TIMEOUT_MS, ..http.ClientTimeout.default() })
+            .with_timeout(http.ClientTimeout { total_ms: YT_PAGE_TIMEOUT_MS })
     } catch { http.InvalidHeader.EmptyName | http.InvalidHeader.BadNameByte { .. } | http.InvalidHeader.BadValueByte { .. } | http.InvalidHeader.EmptyBearerToken => return .None }
     let reply = try { http.execute_with_redirects(request, http.RedirectConfig {}).filter_status_ok()? } catch { http.ClientError.Request { .. } | http.ClientError.Response { .. } => return .None }
     let raw = try { std.text.from_utf8_slice(reply.body)? } catch { std.Malformed { .. } => return .None }
