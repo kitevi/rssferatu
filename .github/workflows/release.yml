@@ -15,7 +15,7 @@ permissions:
 concurrency: release
 
 env:
-  BLOOD_VERSION: 0.0.29 # the version package.lock was made with
+  BLOOD_VERSION: 0.0.30 # the version package.lock was made with
 
 jobs:
   version:
