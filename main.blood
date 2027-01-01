@@ -27,13 +27,13 @@ priv fn serve(plan: Option<UpdatePlan>, reading: ReadingPlan, state: std.sync.Sh
     defer std.sys.Net.close_quiet(move listener)
     let installed = std.sync.Atomic.new(false)
     let updated = false
-    provide { http.DnsLookup, http.ClientFetch(http.ClientFetchConfig.default()) } {
+    provide { http.DnsLookup, http.Client.Reactor(http.ClientReactorConfig.default()) } {
         scope {
             let monitor = fork { if plan is .Some(active) { keep_updated(active, installed, { => () }) } }
             defer std.tasks.Task.cancel(move monitor)
             let reader = fork {
                 // The list may name plain http addresses. Updates keep to https.
-                provide { http.ClientFetch(http.ClientFetchConfig { allow_http: true }) } { keep_reading(reading, state, { => () }) }
+                provide { http.Client.Reactor(http.ClientReactorConfig.default().with_allow_http(true)) } { keep_reading(reading, state, { => () }) }
             }
             defer std.tasks.Task.cancel(move reader)
             http.serve_on_signals(listener, signals, http.ServeOptions { tick_ms: .Some(1000) }) { _ =>

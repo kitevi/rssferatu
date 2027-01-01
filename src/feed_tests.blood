@@ -90,6 +90,12 @@ test "drops tags without breaking words or gluing them together" {
     assert excerpt("<p>See <a href=\"https://a/bc\"><span class=\"x\">https://</span><span>a/b</span><span>c</span></a>.</p><p>One<br/>two</p>") == "See https://a/bc. One two"
 }
 
+test "excerpts survive brackets in attributes and skip scripts and styles" {
+    assert excerpt("<p><a title=\"1 > 0\">Read</a> on</p>") == "Read on"
+    assert excerpt("<p>Body</p><script>alert(\"x\")</script><style>p { color: red }</style><p>Tail</p>") == "Body Tail"
+    assert excerpt("<div><p>Unclosed <b>tag") == "Unclosed tag"
+}
+
 test "cuts a long post after 100 characters" {
     assert excerpt("<p>${std.text.repeat("é", 100)}</p>") == std.text.repeat("é", 100)
     assert excerpt("<p>${std.text.repeat("é", 101)}</p>") == "${std.text.repeat("é", 100)}…"

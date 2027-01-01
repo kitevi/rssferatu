@@ -246,16 +246,8 @@ priv fn tell_apart(entries: Vec<Entry>) -> Vec<Entry> {
 
 /// The first words of a post's HTML, for posts without a title. Dropping the tags this way is only
 /// for looks; the page escapes the result like any other text.
-priv fn excerpt(html: str) -> str {
-    let parts = html.split("<")
-    // Before the first "<" there is no tag.
-    let words = parts[0].clone()
-    for part in parts[1..parts.len()] {
-        let end = part.find(">") ?? part.len()
-        if ends_word(part[0..end]) { words.push(" ") }
-        if end < part.len() { words.push(part[end + 1..part.len()]) }
-    }
-    let line = one_line(xml.decode(words))
+priv fn excerpt(markup: str) -> str {
+    let line = one_line(dom_text(markup) ?? split_text(markup))
     let end: u64 = 0
     for _ in 0..MAX_EXCERPT_CHARS {
         if end < line.len() { end += line.decode_char(end).len }
@@ -265,10 +257,51 @@ priv fn excerpt(html: str) -> str {
 
 /// Whether text before and after `tag` belongs to different words. `tag` is what stands between "<"
 /// and ">".
+priv fn inline_tag(tag: str) -> bool {
+    tag == "a" || tag == "b" || tag == "code" || tag == "em" || tag == "i" || tag == "span" || tag == "strong"
+}
+
 priv fn ends_word(tag: str) -> bool {
     let words = tag.trim_matches("/").split_whitespace()
-    let inline: Vec<str> = ["a", "b", "code", "em", "i", "span", "strong"]
-    words.is_empty() || !inline.contains(words[0])
+    words.is_empty() || !inline_tag(words[0])
+}
+
+priv fn dom_text(markup: str) -> Option<str> {
+    let tree = try { html.parse(std.bytes.of_str(markup))? } catch {
+        html.ParseError.InputTooLarge { .. } | html.ParseError.InvalidUtf8 { .. } | html.ParseError.NodeLimit { .. }
+            | html.ParseError.AttrLimit { .. } | html.ParseError.DepthLimit { .. } => return .None,
+    }
+    let out = ""
+    collect_dom_text(tree, 0, mut out)
+    .Some(out)
+}
+
+priv fn collect_dom_text(tree: html.Tree, id: u64, mut out: str) {
+    for child in tree.children(id) {
+        let node = tree.nodes()[child]
+        if node.kind is .Text {
+            out.push(node.text)
+        } else if node.kind is .Element {
+            // Scripts and styles are markup, never words of the post.
+            if node.tag == "script" || node.tag == "style" || node.tag == "template" || node.tag == "noscript" { continue }
+            let spaced = !inline_tag(node.tag)
+            if spaced { out.push(" ") }
+            collect_dom_text(tree, child, mut out)
+            if spaced { out.push(" ") }
+        }
+    }
+}
+
+priv fn split_text(markup: str) -> str {
+    let parts = markup.split("<")
+    // Before the first "<" there is no tag.
+    let words = parts[0].clone()
+    for part in parts[1..parts.len()] {
+        let end = part.find(">") ?? part.len()
+        if ends_word(part[0..end]) { words.push(" ") }
+        if end < part.len() { words.push(part[end + 1..part.len()]) }
+    }
+    xml.decode(words)
 }
 
 priv fn one_line(text: str) -> str { std.text.join(text.split_whitespace(), " ") }
