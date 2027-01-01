@@ -1,12 +1,14 @@
 name: release
 
-# Manual release: Actions tab -> release -> Run workflow -> main.
+# Releases main every 2 hours if it changed, or at once: Actions tab -> release -> Run workflow.
 #
 # A release is numbered by the UTC time it was made, YYYY.MD.HMS: MD = month*100+day and
 # HMS = hour*10000+minute*100+second, without zero padding, so a later release always has a higher
 # number. Running programs update themselves from the files published here, so keep their names:
 # rssferatu_<version>_linux_<arch>.tar.gz and checksums.txt (see src/self_update.blood).
 on:
+  schedule:
+    - cron: "17 */2 * * *"
   workflow_dispatch:
 
 permissions:
@@ -41,6 +43,14 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          if [ "$GITHUB_EVENT_NAME" = schedule ]; then
+            released="$(gh api "repos/$GITHUB_REPOSITORY/releases" \
+              --jq 'max_by(.published_at).target_commitish')"
+            if [ "$released" = "$GITHUB_SHA" ]; then
+              echo "::notice::Nothing new: the newest release was made from this commit."
+              exit 0
+            fi
+          fi
           read -r year month day hour minute second <<<"$(date -u +'%Y %m %d %H %M %S')"
           version="$year.$((10#$month * 100 + 10#$day)).$((10#$hour * 10000 + 10#$minute * 100 + 10#$second))"
           if ! [[ "$version" =~ ^[1-9][0-9]*\.[1-9][0-9]*\.(0|[1-9][0-9]*)$ ]]; then
@@ -55,6 +65,7 @@ jobs:
 
   build:
     needs: version
+    if: needs.version.outputs.version != ''
     strategy:
       matrix:
         include:
