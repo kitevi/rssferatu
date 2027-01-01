@@ -1,5 +1,29 @@
 namespace rssferatu
 
+priv const OLD_LIST: str = "<opml><body>\n</body></opml>"
+priv const NEW_LIST: str = "<opml><body>\n<outline xmlUrl='https://a/feed'/>\n</body></opml>"
+
+layer SavingCut: std.sim.CutSweepTarget needs { std.sys.Fs } {
+    fn setup() fails { std.sys.IoError } {
+        std.sys.Fs.write(LIST, std.bytes.of_str(OLD_LIST))?
+        std.sys.Fs.symlink(LIST, "/link")?
+    }
+    fn run() fails { std.sys.IoError } { let _ = save_list("/link", OLD_LIST, NEW_LIST)? }
+    fn verify() -> bool fails { std.sys.IoError } {
+        let found = std.sys.Fs.read(LIST)?
+        found.view_of() == std.bytes.of_str(OLD_LIST).view_of() || found.view_of() == std.bytes.of_str(NEW_LIST).view_of()
+    }
+}
+
+layer NoSwaps: std.sys.Fs needs { std.sys.Fs } {
+    fn exchange(_from: str, _to: str) fails { std.sys.IoError } { fail std.sys.IoError { kind: .Invalid, path: "" } }
+    ..
+}
+
+priv fn files() -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.text.join([entry.name.clone() for entry in std.sys.Fs.list("/")?], " ")
+}
+
 priv fn refusal(text: [u8]) -> str {
     try { "read ${parse_opml(text)?.len()} feeds" } catch { OpmlError { reason } => reason }
 }
@@ -55,4 +79,75 @@ test "takes hand-written lists" {
         // A space can be part of a pattern.
         Source { title: "https://b/feed", url: "https://b/feed", site: .Some("https://b/"), rules: Rules { blocklist: " ad ", block: "EntryTag=x\nEntryTag=y" } },
     ]
+}
+
+test "adds an example to copy, in the style of the list, and changes nothing else" {
+    provide { std.sys.Host } {
+        let halves = std.text.split_once(std.sys.Fs.read_text("testdata/feeds.opml")?, "    </body>")?
+        for (before, after, start, inner) in [
+            (halves.before, "    </body>${halves.after}", "\n        <!-- To add a feed", "\n            text="),
+            ("<opml>\n\t<body>\n", "\t</body>\n</opml>\n", "\n\t\t<!-- To add a feed", "\n\t\t\ttext="),
+            ("<opml>\r\n  <body>\r\n", "  </body>\r\n</opml>", "\r\n    <!-- To add a feed", "\r\n      text="),
+            ("<opml><body><outline xmlUrl='https://a/feed'/>", "</body></opml>", "\n        <!-- To add a feed", "\n            text="),
+        ] {
+            let list = "$before$after"
+            let longer = with_example(list) ?? ""
+            let added = (longer.strip_prefix(before) ?? "").strip_suffix(after) ?? ""
+            assert added.starts_with(start) && added.contains(inner) && added.ends_with("-->${if list.contains("\r") { "\r" } else { "" }}\n")
+            assert parse_opml(longer)? == parse_opml(list)?
+            assert with_example(longer) is .None
+        }
+    }
+}
+
+test "adds no example where there is one, or no place for it" {
+    for list in [
+        "<opml><body>\n<!-- mine: <outline xmlUrl='https://example.com/feed.xml'/> -->\n</body></opml>",
+        "<opml><body/></opml>",
+        "<opml><body></body></opml>\n<!--\n</body>\n-->",
+        "<opml>${std.text.repeat(" ", MAX_OPML_BYTES - 30)}<body>\n</body></opml>",
+    ] {
+        assert with_example(list) is .None
+    }
+}
+
+test "saves a list into the same file, also behind a link" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.write(LIST, std.bytes.of_str(OLD_LIST))?
+        std.sys.Fs.symlink(LIST, "/link")?
+        let file = std.sys.Fs.stat(LIST)?.inode
+        assert save_list("/link", OLD_LIST, NEW_LIST)?
+        assert std.sys.Fs.read_text(LIST)? == NEW_LIST
+        assert std.sys.Fs.stat(LIST)?.inode == file
+        assert std.sys.Fs.stat("/link")?.kind is .Symlink
+        assert save_list(LIST, NEW_LIST, OLD_LIST)?
+        assert std.sys.Fs.read_text(LIST)? == OLD_LIST
+        assert files()? == "rssferatu.opml link"
+    }
+}
+
+test "leaves the list to whoever saves it at the same time" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.write(LIST, std.bytes.of_str("theirs"))?
+        assert !save_list(LIST, OLD_LIST, NEW_LIST)?
+        assert std.sys.Fs.read_text(LIST)? == "theirs"
+        assert files()? == "rssferatu.opml"
+    }
+}
+
+test "leaves the list alone on a disk that cannot swap files" {
+    provide { std.sys.MemFs, NoSwaps } {
+        std.sys.Fs.write(LIST, std.bytes.of_str(OLD_LIST))?
+        assert try { save_list(LIST, OLD_LIST, NEW_LIST)?; false } catch { std.sys.IoError { .. } => true }
+        assert std.sys.Fs.read_text(LIST)? == OLD_LIST
+        assert files()? == "rssferatu.opml"
+    }
+}
+
+test "has a whole list on disk whenever the power fails" {
+    provide { std.sim.SimDisk, std.sys.SimFs, SavingCut } {
+        let sweep = std.sim.sim_fs_cut_sweep()?
+        assert sweep.baseline() && sweep.edges() > 0
+        assert sweep.passed()
+    }
 }

@@ -25,6 +25,8 @@ tar -xzf rssferatu_*_linux_amd64.tar.gz
 
 Put your feeds in `rssferatu.opml` beside the binary. An export from another reader works. Plain `http://` addresses work too, but nothing protects what they send.
 
+To add one by hand, copy the example at the end of the list. It is only a comment, and rssferatu puts it back when it is missing. Nothing else in the list is ever changed.
+
 The page lists titles, sources, dates and times, newest first and 100 at a time, with a divider naming the time span every 12 hours. No article text and no images. With bookmarks on, one small inline script keeps your place when you press a star. Feeds go by their name in the list, except YouTube playlists called "Videos": those go by their channel.
 
 The list is read again every 10 minutes, and each feed is asked for news every hour. A server that fails is tried a few times at once, again 10 minutes later, and then hourly; YouTube feeds are asked two at a time so a long list does not hit YouTube all at once. When a YouTube feed keeps failing, rssferatu also tries the channel's or playlist's web page once. That page goes back much further than the feed, so only videos above the ones already known count as new, and those for members only are skipped. New ones arrive without a description or exact publish time until the feed server answers again. Break the file and the last good list stays in use, while the page says what is wrong.

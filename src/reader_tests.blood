@@ -320,6 +320,32 @@ test "follows the list, and keeps the last good one" {
     }
 }
 
+test "keeps an example in the list, but leaves a broken list alone" {
+    provide {
+        http.Client.Stub(http.ClientStubConfig.empty()), std.sys.MemFs, std.sys.Clock.Test,
+        std.sys.Stdio.Capture, std.tasks.PoolTasks,
+    } {
+        let state = std.sync.Shared.new_mutex(no_news())
+        defer std.sync.Shared.release_mutex(move state)
+        answer(A, 200, rss(["From A"]))
+        write_list([A])?
+        let feeds = news_after(state).feeds
+        let list = std.sys.Fs.read_text(LIST)?
+        assert list.contains("xmlUrl='$A'") && list.contains("<!-- To add a feed")
+        assert news_after(state).feeds == feeds
+        assert std.sys.Fs.read_text(LIST)? == list
+        write_list([A])?
+        read_round(test_plan(), state)
+        assert std.sys.Fs.read_text(LIST)? == list
+
+        for broken in ["<opml><body>", "<html><body>\n</body></html>", ""] {
+            std.sys.Fs.write(LIST, std.bytes.of_str(broken))?
+            assert news_after(state).notices.len() == 1
+            assert std.sys.Fs.read_text(LIST)? == broken
+        }
+    }
+}
+
 test "stores what it has read as soon as that is possible" {
     provide {
         http.Client.Stub(http.ClientStubConfig.empty()), std.sys.MemFs, std.sys.Clock.Test,

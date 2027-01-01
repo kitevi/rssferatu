@@ -8,6 +8,6 @@
 *.obj
 /rssferatu
 /rssferatu.toml
-/rssferatu.opml
+/rssferatu.opml*
 /rssferatu.sqlite*
 /dist/
