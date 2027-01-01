@@ -48,9 +48,9 @@ priv enum Shelf { News, Bookmarks }
 @derive(Copy, Eq, Show)
 priv struct Place { at: i64, id: i64 }
 
-/// One entry on a page.
+/// One entry on a page, and the address of the `feed` it is from.
 @derive(Eq, Show)
-priv struct Row { id: i64, title: str, link: Option<str>, source: str, date: std.time.Timestamp, bookmarked: bool }
+priv struct Row { id: i64, title: str, link: Option<str>, source: str, date: std.time.Timestamp, bookmarked: bool, feed: str = "" }
 
 /// A page of a list, and where the next one begins if there is more.
 @derive(Eq, Show)
@@ -228,7 +228,7 @@ priv fn list(path: str, page: Page) -> Listing needs { std.sys.Fs } fails { bsql
         .Bookmarks => ("bookmarked IS NOT NULL", std.i64.MIN, ">", "ASC"),
     }
     let Place { at, id } = page.from ?? Place { at: start, id: 0 }
-    let found = db.query_params("SELECT id, title, link, source, date, bookmarked IS NOT NULL AND removed IS NULL FROM entries
+    let found = db.query_params("SELECT id, title, link, source, date, bookmarked IS NOT NULL AND removed IS NULL, feed FROM entries
         WHERE $on_shelf AND (date $before ?1 OR date = ?1 AND id $before ?2) ORDER BY date $order, id $order LIMIT ${PAGE_ROWS + 1}", [.Int(at), .Int(id)])?.rows
     let rows = [Row {
         id: row.vals[0].as_i64() ?? 0,
@@ -237,6 +237,7 @@ priv fn list(path: str, page: Page) -> Listing needs { std.sys.Fs } fails { bsql
         source: text_in(row, 3),
         date: time_in(row, 4) ?? std.time.Timestamp { ns: 0 },
         bookmarked: row.vals[5].as_bool() ?? false,
+        feed: text_in(row, 6),
     } for row in found]
     if rows.len() <= PAGE_ROWS { return Listing { rows } }
     rows.truncate(PAGE_ROWS)

@@ -284,6 +284,24 @@ test "learns the channel of a YouTube feed, and still knows it when the list is 
     }
 }
 
+test "knows the language of a feed, also when the list is read again" {
+    provide {
+        http.Client.Stub(http.ClientStubConfig.empty()), std.sys.MemFs, std.sys.Clock.Test,
+        std.sys.Stdio.Capture, std.tasks.PoolTasks,
+    } {
+        let state = std.sync.Shared.new_mutex(no_news())
+        defer std.sync.Shared.release_mutex(move state)
+        write_list([A, B])?
+        answer(A, 200, rss(["Ladri di biciclette"]).replace("<channel>", "<channel><language>it</language>"))
+        answer(B, 200, rss(["The night train"]))
+        read_round(test_plan(), state)
+        let page = Page { shelf: .News }
+        let html = list_page(page, list(STORE, page)?, news_after(state), false).into_str()
+        assert html.contains("\" lang=\"it\"><span>Ladri di biciclette</span>") && html.contains("\"><span>The night train</span>")
+        assert html.split(" lang=\"it\"").len() == 2
+    }
+}
+
 test "follows the list, and keeps the last good one" {
     provide {
         http.Client.Stub(http.ClientStubConfig.empty()), std.sys.MemFs, std.sys.Clock.Test,

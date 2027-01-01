@@ -6,11 +6,11 @@ priv const STRETCH_HOURS: u64 = 12
 
 /// No colors of our own: the browser's follow the reader's light, dark or high-contrast choice, and
 /// its color for visited links marks what has been read. Links lose their underline only where their
-/// place gives them away, because not everyone can tell the colors apart. The h1 is for screen readers
-/// alone, which go from heading to heading.
+/// place gives them away, because not everyone can tell the colors apart. The h1 and what is `unseen`
+/// are for screen readers alone, which go from heading to heading and do not announce new tabs.
 priv const PAGE_STYLE: str = ":root { color-scheme: light dark; font: 1rem/1.5 system-ui, sans-serif; }
 body { max-width: 40rem; margin: 0 auto; padding: 1rem; }
-h1 { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+h1, .unseen { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 h2 { font-size: 1.25rem; }
 h2.when { display: flex; align-items: center; gap: .75rem; margin: 1.5rem 0 .25rem; font-size: .875rem; letter-spacing: .02em; text-align: center; }
 h2.when::before, h2.when::after { content: ''; flex: 1; border-top: 2px solid currentColor; }
@@ -78,10 +78,11 @@ priv fn list_page(page: Page, listing: Listing, news: News, bookmarks: bool) -> 
     }
     if first && !front && listing.rows.is_empty() { out.html(paragraph("No bookmarks yet. The ☆ bookmark button beside an entry makes one.")) }
     if !listing.rows.is_empty() {
+        out.raw_trusted("<p class=\"unseen\">Entries open in a new tab.</p>\n")
         if bookmarks { out.html(begin_form(page)) }
         // Safari stops calling a list without bullets a list, unless it is told.
-        if page.shelf == .News { push_news(mut out, listing.rows, bookmarks) } else {
-            out.html(html"<ul role=\"list\">\n${[item(row, bookmarks, false) for row in listing.rows]}</ul>\n")
+        if page.shelf == .News { push_news(mut out, listing.rows, news.feeds, bookmarks) } else {
+            out.html(html"<ul role=\"list\">\n${[item(row, news.feeds, bookmarks, false) for row in listing.rows]}</ul>\n")
         }
         if bookmarks { out.raw_trusted("</form>\n") }
     }
@@ -159,7 +160,7 @@ priv fn hidden(name: str, value: str) -> html.Html { html"<input type=\"hidden\"
 priv fn paragraph(text: str) -> html.Html { html"<p>$text</p>\n" }
 
 /// The news, cut into stretches of `STRETCH_HOURS`, each headed with its time span.
-priv fn push_news(mut out: html.Buffer, rows: Vec<Row>, bookmarks: bool) needs { std.sys.Clock } {
+priv fn push_news(mut out: html.Buffer, rows: Vec<Row>, feeds: Vec<Feed>, bookmarks: bool) needs { std.sys.Clock } {
     let last = ""
     for row in rows {
         let (start, label) = stretch_of(row.date)
@@ -168,7 +169,7 @@ priv fn push_news(mut out: html.Buffer, rows: Vec<Row>, bookmarks: bool) needs {
             out.html(html"<h2 class=\"when\"><time datetime=\"$start\">$label</time></h2>\n<ul role=\"list\">\n")
             last = start
         }
-        out.html(item(row, bookmarks, true))
+        out.html(item(row, feeds, bookmarks, true))
     }
     if !last.is_empty() { out.raw_trusted("</ul>\n") }
 }
@@ -183,7 +184,7 @@ priv fn stretch_of(at: std.time.Timestamp) -> (str, str) needs { std.sys.Clock }
     (start, label)
 }
 
-priv fn item(row: Row, bookmarks: bool, with_time: bool) -> html.Html needs { std.sys.Clock } {
+priv fn item(row: Row, feeds: Vec<Feed>, bookmarks: bool, with_time: bool) -> html.Html needs { std.sys.Clock } {
     let title = match row.link {
         .Some(url) => html"<a ${html.attr("href", url)} target=\"_blank\" rel=\"noopener\">${row.title}</a>",
         .None => html"<span>${row.title}</span>",
@@ -193,7 +194,15 @@ priv fn item(row: Row, bookmarks: bool, with_time: bool) -> html.Html needs { st
     let button = if bookmarks {
         html"<button name=\"$name\" value=\"${row.id}\" aria-label=\"Bookmark: ${row.title}\" aria-pressed=\"${row.bookmarked}\">$star</button>"
     } else { html.Html.empty() }
-    html"<li id=\"e${row.id}\">$title<p>${row.source}, <time datetime=\"${std.time.format_rfc3339(row.date)}\">$when</time></p>$button</li>\n"
+    let lang = html.attr_if_some("lang", foreign_language(row, feeds))
+    html"<li id=\"e${row.id}\"$lang>$title<p lang=\"en\">${row.source}, <time datetime=\"${std.time.format_rfc3339(row.date)}\">$when</time></p>$button</li>\n"
+}
+
+/// The language of the feed that `row` is from, unless it is that of the page. A screen reader picks its
+/// voice by this, and would change its accent for `en-GB`.
+priv fn foreign_language(row: Row, feeds: Vec<Feed>) -> Option<str> {
+    let at = feeds.find_index { feed => feed.source.url == row.feed } ?? return .None
+    feeds[at].language.clone().filter { tag => !tag.starts_with("en") }
 }
 
 /// What the list calls `feed`. YouTube calls every channel's playlist of its own videos "Videos", so

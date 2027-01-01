@@ -66,6 +66,16 @@ test "keeps what rules can ask about, and falls back on the feed" {
     ] }
 }
 
+test "knows which language a feed says it is in" {
+    for (raw, language) in [
+        ("<rss><channel><language> it </language><item><title>Uno</title></item></channel></rss>", "it"),
+        ("<rss xmlns:dc='http://purl.org/dc/elements/1.1/'><channel><dc:language>pt_BR</dc:language></channel></rss>", "pt-BR"),
+        ("<feed xmlns='http://www.w3.org/2005/Atom' xml:lang='ja'><title>Blog</title></feed>", "ja"),
+        ("<rss><channel><language>English</language></channel></rss>", ""),
+        ("<rss><channel><title>Quiet</title></channel></rss>", ""),
+    ] { assert (parse_feed(std.bytes.of_str(raw))?.language ?? "") == language }
+}
+
 test "gets by without titles, links and dates" {
     let entries = entries_in("<rss><channel>
 <item><guid>https://site/guid</guid><description>&lt;p&gt;We&amp;#39;ve &lt;b&gt;shipped&lt;/b&gt; it&lt;/p&gt;</description></item>

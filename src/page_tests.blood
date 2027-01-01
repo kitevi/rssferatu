@@ -11,16 +11,29 @@ priv fn row_at(id: i64, title: str, date: str) -> Row {
 test "lists entries with their source and date, and with stars where there are bookmarks" {
     provide { std.sys.Clock.Fixed } {
         let listing = Listing { rows: [row_of(7, "Linked", .Some("https://a/1"), true), row_of(5, "Not linked", .None, false)] }
-        let linked = "<li id=\"e7\"><a href=\"https://a/1\" target=\"_blank\" rel=\"noopener\">Linked</a><p>Site &amp; Co, <time datetime=\"2026-12-23T12:00:00Z\">23 Dec 2026, 12:00</time></p>"
-        let not_linked = "<li id=\"e5\"><span>Not linked</span><p>Site &amp; Co, <time datetime=\"2026-12-23T12:00:00Z\">23 Dec 2026, 12:00</time></p>"
+        let linked = "<li id=\"e7\"><a href=\"https://a/1\" target=\"_blank\" rel=\"noopener\">Linked</a><p lang=\"en\">Site &amp; Co, <time datetime=\"2026-12-23T12:00:00Z\">23 Dec 2026, 12:00</time></p>"
+        let not_linked = "<li id=\"e5\"><span>Not linked</span><p lang=\"en\">Site &amp; Co, <time datetime=\"2026-12-23T12:00:00Z\">23 Dec 2026, 12:00</time></p>"
         let when = "<h2 class=\"when\"><time datetime=\"2026-12-23T12:00\">23 Dec 2026, 12:00 to 24:00</time></h2>\n"
         let plain = list_page(Page { shelf: .News }, listing, News {}, false).into_str()
-        assert plain.contains("<body>\n<main>\n<h1>News</h1>\n$when<ul role=\"list\">\n$linked</li>\n$not_linked</li>\n</ul>\n</main>")
+        let note = "<p class=\"unseen\">Entries open in a new tab.</p>\n"
+        assert plain.contains("<body>\n<main>\n<h1>News</h1>\n$note$when<ul role=\"list\">\n$linked</li>\n$not_linked</li>\n</ul>\n</main>")
         let full = list_page(Page { shelf: .News, from: .Some(Place { at: 60, id: 9 }) }, listing, News {}, true).into_str()
         assert full.contains("<nav aria-label=\"Lists\"><a href=\"./\" aria-current=\"true\">News</a><a href=\"bookmarks\">Bookmarks</a></nav>\n<main>\n<h1>Older news</h1>
-<form method=\"post\" action=\"bookmarks\">\n<input type=\"hidden\" name=\"shelf\" value=\"news\">\n<input type=\"hidden\" name=\"before\" value=\"60.9\">\n$when<ul role=\"list\">
+$note<form method=\"post\" action=\"bookmarks\">\n<input type=\"hidden\" name=\"shelf\" value=\"news\">\n<input type=\"hidden\" name=\"before\" value=\"60.9\">\n$when<ul role=\"list\">
 $linked<button name=\"remove\" value=\"7\" aria-label=\"Bookmark: Linked\" aria-pressed=\"true\">★</button></li>
 $not_linked<button name=\"add\" value=\"5\" aria-label=\"Bookmark: Not linked\" aria-pressed=\"false\">☆</button></li>\n</ul>\n</form>\n")
+    }
+}
+
+test "says which entries are in another language than the page" {
+    provide { std.sys.Clock.Fixed } {
+        let news = News { feeds: [quiet("quiet"), Feed { language: .Some("en-GB"), ..quiet("blog") }, Feed { language: .Some("it"), ..quiet("cinema") }] }
+        let rows: Vec<Row> = [Row { feed: "https://${feed}/feed", ..row_of(id, feed, .None, false) } for (id, feed) in [(4i64, "cinema"), (3, "blog"), (2, "quiet"), (1, "unlisted")]]
+        for shelf in [Shelf.News, .Bookmarks] {
+            let html = list_page(Page { shelf }, Listing { rows: rows.clone() }, news, true).into_str()
+            assert html.contains("<li id=\"e4\" lang=\"it\"><span>cinema</span><p lang=\"en\">")
+            for (id, feed) in [(3i64, "blog"), (2, "quiet"), (1, "unlisted")] { assert html.contains("<li id=\"e$id\"><span>$feed</span>") }
+        }
     }
 }
 
@@ -39,8 +52,8 @@ test "shows what strangers write as text, never as markup" {
         let title = "\"><script>alert(1)</script> & more"
         let page = list_page(Page { shelf: .News }, Listing { rows: [
             row_of(1, title, .Some("https://a/\"><script>"), false),
-            row_of(2, "Trick", .Some("javascript:alert(1)"), false),
-        ] }, News { notices: [title] }, true).into_str()
+            Row { feed: "https://trick/feed", ..row_of(2, "Trick", .Some("javascript:alert(1)"), false) },
+        ] }, News { notices: [title.clone()], feeds: [Feed { language: .Some(title), ..quiet("trick") }] }, true).into_str()
         assert !page.contains("<script>alert(1)</script>")
         assert page.split("<script").len() == 2
         assert !page.contains("javascript:")

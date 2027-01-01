@@ -24,16 +24,16 @@ priv struct Entry {
     comments: str = "",
 }
 
-/// A feed's entries, in its order, and who publishes it.
+/// A feed's entries, in its order, who publishes it, and which language it says it is in.
 @derive(Eq, Show)
-priv struct Document { entries: Vec<Entry>, author: str }
+priv struct Document { entries: Vec<Entry>, author: str, language: Option<str> = .None }
 
 /// Why a document could not be read as a feed.
 @derive(Eq, Show)
 priv struct FeedError { reason: str }
 
 @derive(Copy, Eq, Show)
-priv enum Field { Guid, Permalink, Title, Link, Published, Updated, Content, Summary, Description, Author, Tag, Comments }
+priv enum Field { Guid, Permalink, Title, Link, Published, Updated, Content, Summary, Description, Author, Tag, Comments, Language }
 
 /// The pieces of the entry being read, or of the feed itself, which uses the same elements.
 priv struct Draft {
@@ -49,6 +49,7 @@ priv struct Draft {
     author: str = "",
     tags: Vec<str> = [],
     comments: str = "",
+    language: Option<str> = .None,
 }
 
 /// Reads an RSS 2.0 or Atom 1.0 document. Missing pieces are normal.
@@ -91,6 +92,7 @@ priv fn parse_feed(raw: [u8]) -> Document fails { FeedError } {
                     rooted = true
                     home = if atom { 1 } else { 2 }
                     base = home
+                    draft.language = language_tag(attribute(token, buf, "xml:lang") ?? "")
                 } else if field is .None && (at == base + 1 || at == base + 2) {
                     let path = element_name(token, buf, core)
                     if at == base + 1 { parent = path.clone() } else { path = "$parent/$path" }
@@ -128,7 +130,7 @@ priv fn parse_feed(raw: [u8]) -> Document fails { FeedError } {
     if depth > 0 { fail FeedError { reason: "it ends too early" } }
     // Outside its entries, `draft` describes the feed.
     let entries = [finish_entry(entry, draft) for entry in drafts]
-    Document { entries: tell_apart(entries), author: draft.author.clone() }
+    Document { entries: tell_apart(entries), author: draft.author.clone(), language: draft.language.clone() }
 }
 
 /// The name of an element, without its prefix when that is the root element's.
@@ -176,6 +178,7 @@ priv fn rss_field(path: str, token: xml.Token, buf: [u8]) -> Option<Field> {
         "author" | "dc:creator" | "itunes:author" | "managingEditor" | "webMaster" => .Some(.Author),
         "category" => .Some(.Tag),
         "comments" => .Some(.Comments),
+        "language" | "dc:language" => .Some(.Language),
         _ => .None,
     }
 }
@@ -202,7 +205,14 @@ priv fn fill(mut draft: Draft, field: Field, text: str) {
         },
         .Tag => if !text.trim().is_empty() { draft.tags.push(one_line(text)) },
         .Comments => { draft.comments = web_address(text) ?? "" },
+        .Language => { draft.language = language_tag(text) },
     }
+}
+
+/// The language tag in `text`, such as `it` or `pt-BR`. Some feeds write `pt_BR`, and some `English`.
+priv fn language_tag(text: str) -> Option<str> {
+    let tag = text.trim().replace("_", "-")
+    if tag.split("-")[0].len() is 2 | 3 { .Some(tag) } else { .None }
 }
 
 priv fn web_address(text: str) -> Option<str> {

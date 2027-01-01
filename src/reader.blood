@@ -20,6 +20,8 @@ priv struct Feed {
     sparse: bool = false,
     /// The channel behind a YouTube feed.
     channel: Option<str> = .None,
+    /// Which language it says it is in.
+    language: Option<str> = .None,
     problem: Option<str> = .None,
     /// When the server last answered.
     answered: Option<std.time.Timestamp> = .None,
@@ -183,6 +185,7 @@ priv fn ask(feed: Feed, now: std.time.Timestamp) -> Feed needs { http.Client, st
             source: feed.source.clone(),
             fresh: .Some(document.entries.clone()),
             channel: if feed.source.url.starts_with(YOUTUBE) && !document.author.is_empty() { .Some(document.author) } else { .None },
+            language: document.language,
             problem: .None,
             answered: .Some(now),
             failures: 0,
